@@ -638,32 +638,37 @@ async function sendSession(chatId, user, week, weekday) {
 }
 
 async function sendReport(chatId, user, date) {
-  ensureStart(user);
   const now = zonedParts();
   if (daysBetween(now.date, date) > 0) {
     await reply(chatId, "Эта дата ещё не наступила. Напиши день, когда тренировка уже была.");
     return false;
   }
-  const week = programWeek(user.startMonday, date);
-  if (!week) {
-    await reply(chatId, "Эта дата вне текущего цикла. Напиши день внутри этих 7 недель.");
-    return false;
-  }
-  const weekday = weekdayOf(date);
-  const text = dayReport(user, week, weekday, date);
-  if (!text) {
-    await reply(chatId, `${formatDate(date)} — выходной, базы не было. Напиши дату тренировки.`);
-    return false;
-  }
-  await sendPlain(REPORT_CHAT, text);
-  user.reports = Array.isArray(user.reports) ? user.reports : [];
-  if (!user.reports.includes(date)) user.reports.push(date);
-  user.reported = date;
   user.lastReport = date;
-  user.pending = "";
+  user.pending = "video";
   save(chatId);
-  await reply(chatId, `В чат отчётов ушла база за ${formatDate(date)}.\nДополни видео рабочих подходов и пришли сюда — перешлю в тот же чат.`);
+  if (user.pendingClip) {
+    await forwardClip(chatId, user, user.pendingClip);
+    return true;
+  }
+  await reply(chatId, `Дата ${formatDate(date)}. Пришли видео техники за этот день. Я перешлю его в чат, там его оценят.`);
   return true;
+}
+
+async function forwardClip(chatId, user, messageId) {
+  const who = user.name || (user.username ? `@${user.username}` : "Атлет");
+  const when = formatDate(user.lastReport);
+  const base = { chat_id: REPORT_CHAT, from_chat_id: chatId, message_id: messageId };
+  try {
+    await api("copyMessage", { ...base, caption: `${who} · ${when}` });
+  } catch {
+    await api("copyMessage", base);
+  }
+  user.reports = Array.isArray(user.reports) ? user.reports : [];
+  if (!user.reports.includes(user.lastReport)) user.reports.push(user.lastReport);
+  user.reported = user.lastReport;
+  user.pendingClip = 0;
+  save(chatId);
+  await reply(chatId, `Видео за ${when} ушло в чат.`);
 }
 
 function weekdayOf(dateStr) {
@@ -777,7 +782,7 @@ async function onText(chatId, text, from) {
   if (ready(user) && lower === "отчеты") {
     user.pending = "report";
     save(chatId);
-    await reply(chatId, "За какой день отчёт?\nНапиши дату тренировки, например 10.12.2026. Можно «сегодня» или «вчера».");
+    await reply(chatId, "За какой день видео?\nНапиши дату тренировки, например 10.12.2026. Можно «сегодня» или «вчера».");
     return;
   }
 
@@ -859,17 +864,15 @@ async function onClip(message) {
     await reply(chatId, `Сначала максимумы.\n${ASK[user.phase] || ASK.squat}`);
     return;
   }
-  const who = user.name || (user.username ? `@${user.username}` : "Атлет");
-  const when = user.lastReport ? ` за ${formatDate(user.lastReport)}` : "";
-  const base = { chat_id: REPORT_CHAT, from_chat_id: chatId, message_id: message.message_id };
-  try {
-    try {
-      await api("copyMessage", { ...base, caption: `${who} · видео к отчёту${when}` });
-    } catch {
-      await api("copyMessage", base);
-    }
+  if (user.pending !== "video" || !user.lastReport) {
+    user.pending = "report";
+    user.pendingClip = message.message_id;
     save(chatId);
-    await reply(chatId, "Видео ушло в чат отчётов.");
+    await reply(chatId, "За какой день это видео? Напиши дату, например 10.12.2026.");
+    return;
+  }
+  try {
+    await forwardClip(chatId, user, message.message_id);
   } catch (error) {
     console.error("clip", error instanceof Error ? error.message : "error");
     await reply(chatId, "Видео не ушло. Бот должен быть в чате отчётов и иметь право писать.");
@@ -891,7 +894,7 @@ async function remindDue() {
     user.reminded = now.date;
     save(id);
     try {
-      await reply(id, "Сегодня была тренировка, отчёта ещё нет. Жми «Отчеты», напиши дату и пришли видео рабочих подходов.");
+      await reply(id, "Сегодня была тренировка, видео техники ещё нет. Жми «Отчеты», напиши дату и пришли видео.");
     } catch (error) {
       console.error("remind", id, error instanceof Error ? error.message : "error");
     }
