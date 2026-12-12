@@ -1,0 +1,8 @@
+{
+  "name": "barankabotik",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node telegram-bot.mjs"
+  }
+}
