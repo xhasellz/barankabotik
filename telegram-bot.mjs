@@ -1,0 +1,927 @@
+import { existsSync, readFileSync, writeFileSync, renameSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+function readToken() {
+  if (process.env.TELEGRAM_BOT_TOKEN) return process.env.TELEGRAM_BOT_TOKEN.trim();
+  for (const path of ["/workspace/.telegram-token", new URL("../.telegram-token", import.meta.url)]) {
+    try {
+      return readFileSync(path, "utf8").trim();
+    } catch {
+      /* next */
+    }
+  }
+  return "";
+}
+
+const HOME = ["/data", "/home/container", "/tmp"].find((dir) => existsSync(dir)) || "/tmp";
+const RESET_PATH = `${HOME}/cikl-bot-reset.json`;
+const STATE_PATH = `${HOME}/cikl-bot-users.json`;
+
+function loadReset() {
+  try {
+    return JSON.parse(readFileSync(RESET_PATH, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function markReset(chatId) {
+  const marks = loadReset();
+  marks[String(chatId)] = Date.now();
+  writeFileSync(RESET_PATH, JSON.stringify(marks));
+}
+
+function takeReset(chatId) {
+  const marks = loadReset();
+  const key = String(chatId);
+  if (!marks[key]) return false;
+  delete marks[key];
+  writeFileSync(RESET_PATH, JSON.stringify(marks));
+  return true;
+}
+const REPORT_CHAT = -1005912321988;
+
+const NOTES = [
+  "Жим — оригинал 70×5×5. Присед и тяга короче: ноги и спина так не восстанавливаются.",
+  "Те же проценты, меньше подходов в приседе и тяге.",
+  "Тяжёлые тройки. В тяге подходов меньше, чем в жиме.",
+  "Двойки. Амплитуда стабильная, без лишних повторов.",
+  "Волна. В тяге верх — одиночка, не двойка на 90%.",
+  "Разгрузка. Тяга ещё легче жима.",
+  "Проходка. Только со страхующим. Техника развалилась — стоп.",
+];
+
+const CYCLE = {
+  bench: [
+    { heavy: [[70, 5, 5]], light: [[60, 8, 3]] },
+    { heavy: [[75, 4, 5]], light: [[65, 6, 3]] },
+    { heavy: [[80, 3, 6]], light: [[70, 5, 4]] },
+    { heavy: [[85, 2, 5]], light: [[75, 4, 5]] },
+    { heavy: [[80, 4, 2], [85, 3, 2], [90, 2, 2]], light: [[80, 3, 6]] },
+    { light: [[60, 5, 5]] },
+    { max: true },
+  ],
+  squat: [
+    { heavy: [[70, 5, 4]], light: [[60, 6, 3]] },
+    { heavy: [[75, 4, 4]], light: [[65, 5, 3]] },
+    { heavy: [[80, 3, 5]], light: [[70, 4, 3]] },
+    { heavy: [[85, 2, 4]], light: [[75, 3, 4]] },
+    { heavy: [[80, 3, 2], [85, 2, 2], [90, 1, 2]], light: [[75, 3, 4]] },
+    { light: [[55, 5, 4]] },
+    { max: true },
+  ],
+  deadlift: [
+    { heavy: [[70, 3, 4]], light: [[55, 5, 3]] },
+    { heavy: [[75, 3, 4]], light: [[60, 4, 3]] },
+    { heavy: [[80, 2, 4]], light: [[65, 3, 3]] },
+    { heavy: [[85, 2, 3]], light: [[70, 3, 3]] },
+    { heavy: [[80, 2, 2], [85, 1, 2], [90, 1, 1]], light: [[65, 3, 3]] },
+    { light: [[50, 4, 3]] },
+    { max: true },
+  ],
+};
+
+const CUE = {
+  squat: "Ниже параллели, колени по носкам, воздух в живот до съёма. Не до отказа.",
+  bench: "Лопатки вниз и вместе, гриф на низ груди, пауза, таз на скамье, стопы в пол.",
+  deadlift: "Гриф у ног. Сначала ноги, угол спины до колен, потом локаут. Спину не круглить.",
+};
+
+const POOLS = {
+  squat: [
+    ["Присед с паузой 2 сек", "тот же присед, внизу замереть на 2 сек и встать без отбива", 4, 3],
+    ["Фронтальный присед", "штанга лежит на ключицах, локти вперёд, корпус почти вертикально", 4, 4],
+    ["Присед на ящик", "сел на ящик ниже параллели, пауза, встал без отскока", 4, 3],
+    ["Гуд морнинг", "штанга на плечах. Наклон вперёд тазом, колени чуть согнуты, спина прямая. Вес небольшой", 3, 6],
+    ["Жим ногами", "в тренажёре, стопы на ширине приседа. Поясницу от спинки не отрывать", 3, 8],
+    ["Разгибания ног", "сидя в тренажёре, выпрямить колени и задержать. Дожиг квадрицепса, не основа", 3, 10],
+    ["Сгибания ног", "в тренажёре, пятки к ягодицам. Задняя поверхность бедра", 3, 10],
+  ],
+  bench: [
+    ["Скоростной жим", "обычный жим лёгким весом: вниз спокойно, вверх максимально быстро", 5, 3],
+    ["Жим 1+2+3", "три жима подряд. Первый — стоп на трети, второй на половине, третий полный", 5, 3],
+    ["Жим с паузой", "опустил на грудь, видимая пауза, потом сразу вверх. Без отбива", 4, 3],
+    ["Жим узким хватом", "хват уже соревновательного, локти ближе к корпусу. Работает трицепс", 4, 5],
+    ["Брусья", "отжимания на брусьях, корпус чуть вперёд. Болит плечо — не делать", 3, 8],
+    ["Разгибания на блоке", "стоя у блока, разогнуть локти. Это дожим жима, без рывка", 3, 10],
+  ],
+  deadlift: [
+    ["Тяга с паузой под коленом", "становая, замереть когда гриф у колен, потом дотянуть", 4, 3],
+    ["Тяга с дефицитом", "встал на платформу 2–4 см, гриф ниже обычного. Учишь длинный старт", 4, 3],
+    ["Румынская тяга", "ноги почти прямые, штанга скользит по бёдрам, таз назад. До пола не опускать", 3, 6],
+    ["Тяга в наклоне", "наклон около 45°, тянешь гриф к низу живота и сводишь лопатки", 4, 6],
+    ["Гиперэкстензия", "на римском стуле поднимаешь корпус до прямой линии. Вверху не перегибаться", 3, 8],
+    ["Подтягивания", "вис на перекладине, подбородок выше неё. Не выходит — резинка или гравитрон", 4, 6],
+    ["Тяга с плинтов", "гриф уже на уровне колен, тянешь только верх. Спина не круглится", 4, 3],
+  ],
+  arms: [
+    ["Подъём на бицепс", "штанга на бицепс стоя, спина к стене, без раскачки корпусом", 4, 6],
+    ["Молотки", "гантели, ладони смотрят друг на друга, локти прижаты", 3, 8],
+    ["Французский жим", "лёжа, опускаешь гриф или гантели ко лбу. Локти не разъезжаются", 3, 8],
+    ["Разгибания канатом", "блок, канат вниз. Внизу кисти развернуть в стороны", 3, 10],
+  ],
+};
+
+function weekPlan(week) {
+  const bench = CYCLE.bench[week - 1];
+  return { max: !!bench.max, heavy: bench.heavy, note: NOTES[week - 1] };
+}
+
+function liftRows(lift, week, intensity) {
+  const plan = CYCLE[lift][week - 1];
+  if (!plan || plan.max) return null;
+  return plan[intensity] ?? null;
+}
+
+function roundTo(kg, step) {
+  const snapped = Math.round(kg / step) * step;
+  return Math.round(snapped * 1000) / 1000;
+}
+
+function fmt(kg) {
+  const rounded = Math.round(kg * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded).replace(".", ",");
+}
+
+function pctText(pct) {
+  return Number.isInteger(pct) ? String(pct) : String(pct).replace(".", ",");
+}
+
+function kgOf(oneRm, pct, step) {
+  return roundTo((oneRm * pct) / 100, step);
+}
+
+function times(n, one, few, many) {
+  const n10 = n % 10;
+  const n100 = n % 100;
+  const word = n10 === 1 && n100 !== 11 ? one : n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14) ? few : many;
+  return `${n} ${word}`;
+}
+
+function setsReps(sets, reps) {
+  const repsText = times(reps, "раз", "раза", "раз");
+  if (sets === 1) return `1 подход на ${repsText}`;
+  return `${times(sets, "подход", "подхода", "подходов")} по ${repsText}`;
+}
+
+function workLines(oneRm, step, rows) {
+  return rows.map(([pct, reps, sets]) => {
+    return `${fmt(kgOf(oneRm, pct, step))} кг — ${setsReps(sets, reps)} (${pctText(pct)}%)`;
+  });
+}
+
+function warmupLine(oneRm, step, firstPct) {
+  const ladder = firstPct >= 85 ? [[40, 5], [55, 3], [70, 2]] : [[40, 6], [50, 5]];
+  const bits = ladder
+    .filter(([pct]) => pct < firstPct - 3)
+    .map(([pct, reps]) => `${fmt(kgOf(oneRm, pct, step))} кг на ${times(reps, "раз", "раза", "раз")}`);
+  return `разминка, по одному подходу: ${bits.join(", ")}`;
+}
+
+function accReps(week, index) {
+  if (week >= 4 && week <= 5) return [6, 8, 5][index % 3];
+  if (week === 6 || week === 7) return [12, 15, 10][index % 3];
+  return [8, 10, 12][index % 3];
+}
+
+function pickAcc(poolName, week, slot, count) {
+  const pool = POOLS[poolName];
+  const start = (week * 2 + slot) % pool.length;
+  const lines = [];
+  for (let i = 0; i < count; i += 1) {
+    const [name, note, fixedSets, fixedReps] = pool[(start + i) % pool.length];
+    const sets = fixedSets ?? (week >= 4 && week <= 5 ? 3 : week === 6 ? 2 : 3);
+    const reps = fixedReps ?? accReps(week, i);
+    lines.push(`— ${name} — ${setsReps(sets, reps)}`, note);
+  }
+  return lines;
+}
+
+function liftBlock(label, lift, intensity, user) {
+  const plan = CYCLE[lift]?.[Math.max(0, (user.week || 1) - 1)];
+  const rows = !plan || plan.max || intensity === "max" ? null : plan[intensity];
+  const lines = [`${label}`];
+  if (!rows) return lines;
+  const first = rows[0][0];
+  lines.push(`Разминка: ${warmupLine(user.oneRm[lift], user.step, first)}`);
+  for (const line of workLines(user.oneRm[lift], user.step, rows)) lines.push(line);
+  lines.push(CUE[lift]);
+  return lines;
+}
+
+function attemptLines(lift, user) {
+  const rows = [
+    [50, 5, 1, "разминка"],
+    [70, 3, 1, "разминка"],
+    [80, 1, 1, "подводка"],
+    [90, 1, 1, "первая"],
+    [100, 1, 1, "вторая"],
+    [102.5, 1, 1, "третья, по самочувствию"],
+  ];
+  return rows.map(([pct, reps, sets, name]) => {
+    return `${name}: ${fmt(kgOf(user.oneRm[lift], pct, user.step))} кг — ${setsReps(sets, reps)}`;
+  });
+}
+
+const TZ = "Europe/Moscow";
+const WEEKDAY_NAME = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
+const KEYBOARD = {
+  keyboard: [
+    [{ text: "⚡️ Сегодня" }, { text: "📅 Неделя" }],
+    [{ text: "📊 Отчеты" }, { text: "ℹ️ Информация" }],
+  ],
+  resize_keyboard: true,
+};
+
+const INFO = [
+  [
+    "Как устроен цикл",
+    "7 недель, проценты от твоего 1ПМ. Жим — схема с проходкой. Присед и тяга короче: меньше повторов и подходов, тяга на волне заканчивается одиночкой.",
+    "Пн — тяжёлый присед и лёгкая тяга. Ср — тяжёлый жим. Пт — тяжёлая тяга и лёгкий присед. Вс — лёгкий жим и руки.",
+    "Неделя 6 — разгрузка. Неделя 7 — проходка только со страхующим.",
+    "Колтон: одно тяжёлое занятие на движение, не три тяжёлых приседа в неделю. После базы — пауза, узкий жим, дефицит. Спина и трицепс отдельно. Неделя 6 для восстановления, не для героизма.",
+    "Головинский: сначала соревновательное, потом вариация того же движения, изоляция в конце. Не до отказа. Тягу не грузить объёмом жима.",
+  ].join("\n\n"),
+  [
+    "🦵 Присед",
+    "Глубина ниже параллели, колени по носкам, воздух в живот до съёма.",
+    "Головинский: вторая атака — пауза 2 сек или фронтальный, легче базы.",
+    "Колтон: после приседа румынская, жим ногами, сгибания ног. Не отказ на последнем повторе базы.",
+    "",
+    "💪 Жим",
+    "Сарычев: лопатки свести и опустить к ногам ещё до съёма. Локти к корпусу, в широчайшие. Гриф на низ груди, не на шею. Пауза без отбива. Таз не отрывать. Стопы в пол и толкнуть ногами.",
+    "Гегемон: пауза — навык, её надо жать отдельно. Если гриф поехал криво, подход закончен, вес не добавлять.",
+    "Головинский: скоростной жим и жим 1+2+3. Жим с бруска безэкипировочному почти ничего не даёт.",
+    "Суставы важнее лишних 2,5 кг. Недосып и голод копят усталость быстрее, чем неделя процентов.",
+    "",
+    "⛓ Становая",
+    "Кокляев: гриф скользит по ногам, как в шкафу. Старт ногами, угол спины держится, пока гриф не прошёл колени, потом локаут. Со штангой не бороться.",
+    "Поясницу не круглить ради веса. Слабый верх — тяга с плинтов. Слабый старт — дефицит и пауза под коленом.",
+    "Головинский: гиперэкстензии без переразгиба и подтягивания. Ягодичный мост в программу не ставится.",
+  ].join("\n"),
+];
+
+function zonedParts(date = new Date()) {
+  const formatted = new Intl.DateTimeFormat("en-CA", {
+    timeZone: TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  const parts = Object.fromEntries(formatted.formatToParts(date).map((part) => [part.type, part.value]));
+  const weekday = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }[parts.weekday];
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    weekday,
+    hour: Number(parts.hour),
+    minute: Number(parts.minute),
+  };
+}
+
+function mondayOf(dateStr) {
+  const [year, month, day] = dateStr.split("-").map(Number);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  const weekday = utc.getUTCDay();
+  const shift = weekday === 0 ? -6 : 1 - weekday;
+  utc.setUTCDate(utc.getUTCDate() + shift);
+  return utc.toISOString().slice(0, 10);
+}
+
+function addDays(dateStr, count) {
+  const [year, month, day] = dateStr.split("-").map(Number);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  utc.setUTCDate(utc.getUTCDate() + count);
+  return utc.toISOString().slice(0, 10);
+}
+
+function daysBetween(from, to) {
+  const start = Date.parse(`${from}T00:00:00Z`);
+  const end = Date.parse(`${to}T00:00:00Z`);
+  return Math.round((end - start) / 86400000);
+}
+
+function programWeek(startMonday, dateStr) {
+  const passed = daysBetween(startMonday, dateStr);
+  if (passed < 0) return null;
+  const week = Math.floor(passed / 7) + 1;
+  return week > 7 ? null : week;
+}
+
+function sessionSpec(week, weekday) {
+  const plan = weekPlan(week);
+  if (plan.max) {
+    if (weekday !== 1) return null;
+    return { max: true, title: "🏆 Пн · проходка" };
+  }
+  if (!plan.heavy) {
+    const easy = {
+      1: { title: "🦵 Пн · присед", blocks: [["Присед, лёгкий", "squat", "light"]], pool: "squat", slot: 1, count: 2 },
+      3: { title: "💪 Ср · жим", blocks: [["Жим лёжа, лёгкий", "bench", "light"]], pool: "bench", slot: 2, count: 2 },
+      5: { title: "⛓ Пт · становая", blocks: [["Становая, лёгкая", "deadlift", "light"]], pool: "deadlift", slot: 3, count: 2 },
+    };
+    return easy[weekday] ?? null;
+  }
+  const days = {
+    1: {
+      title: "🦵 Пн · присед и лёгкая тяга",
+      blocks: [
+        ["Присед, тяжёлый", "squat", "heavy"],
+        ["Становая, лёгкая", "deadlift", "light"],
+      ],
+      pool: "squat",
+      slot: 1,
+    },
+    3: {
+      title: "💪 Ср · жим",
+      blocks: [["Жим лёжа, тяжёлый", "bench", "heavy"]],
+      pool: "bench",
+      slot: 2,
+    },
+    5: {
+      title: "⛓ Пт · становая и лёгкий присед",
+      blocks: [
+        ["Становая, тяжёлая", "deadlift", "heavy"],
+        ["Присед, лёгкий", "squat", "light"],
+      ],
+      pool: "deadlift",
+      slot: 3,
+    },
+    0: {
+      title: "✋ Вс · руки",
+      blocks: [["Жим лёжа, лёгкий", "bench", "light"]],
+      pool: "arms",
+      slot: 4,
+    },
+  };
+  return days[weekday] ?? null;
+}
+
+function renderSession(user, week, weekday, compact = false) {
+  const spec = sessionSpec(week, weekday);
+  if (!spec) return null;
+  const lines = [];
+  if (!compact) {
+    lines.push(`📅 Неделя ${week} из 7 · ${WEEKDAY_NAME[weekday]}`, "");
+    lines.push("Как читать: 90 кг — 4 подхода по 5 раз. Подход — один заход к штанге. 5 раз — сколько подъёмов в этом заходе. 70% — доля от твоего максимума.");
+    lines.push("");
+  }
+  lines.push(spec.title);
+  if (spec.max) {
+    lines.push("Три движения. Между ними 5–8 мин. Третью попытку можно пропустить.");
+    for (const lift of ["squat", "bench", "deadlift"]) {
+      const title = lift === "squat" ? "Присед" : lift === "bench" ? "Жим лёжа" : "Становая";
+      lines.push("", title, ...attemptLines(lift, user), CUE[lift]);
+    }
+    return lines.join("\n");
+  }
+  for (const [label, lift, intensity] of spec.blocks) {
+    const rows = liftRows(lift, week, intensity);
+    if (!rows) continue;
+    const first = rows[0][0];
+    lines.push("", label);
+    lines.push(warmupLine(user.oneRm[lift], user.step, first));
+    lines.push(...workLines(user.oneRm[lift], user.step, rows));
+    lines.push(CUE[lift]);
+  }
+  const count = spec.count ?? (week >= 4 ? 2 : 3);
+  lines.push("", "Подсобка");
+  lines.push(...pickAcc(spec.pool, week, spec.slot, count));
+  lines.push("", "Отдых между тяжёлыми подходами 3–4 мин. Между лёгкими и подсобкой — 2 мин.");
+  return lines.join("\n");
+}
+
+function upcoming(user, dateStr, weekday) {
+  for (let offset = 1; offset <= 14; offset += 1) {
+    const date = addDays(dateStr, offset);
+    const nextWeekday = (weekday + offset) % 7;
+    const week = programWeek(user.startMonday, date);
+    if (!week) {
+      if (daysBetween(user.startMonday, date) < 0) continue;
+      return null;
+    }
+    if (sessionSpec(week, nextWeekday)) return { date, weekday: nextWeekday, week };
+  }
+  return null;
+}
+
+function formatDate(dateStr) {
+  const [year, month, day] = dateStr.split("-");
+  return `${Number(day)}.${month}.${year}`;
+}
+
+function blank() {
+  return {
+    phase: "squat",
+    oneRm: { squat: 0, bench: 0, deadlift: 0 },
+    step: 2.5,
+    week: 1,
+    startMonday: "",
+    sent: {},
+    reports: [],
+    doneNote: false,
+  };
+}
+
+function load() {
+  try {
+    return JSON.parse(readFileSync(STATE_PATH, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+const store = load();
+const dirty = new Set();
+let pool;
+function getPool() {
+  if (!pool) {
+    throw new Error("database pool is not ready");
+  }
+  return pool;
+}
+async function reloadDb() {
+  if (!process.env.DATABASE_URL) return;
+  if (!pool) {
+    const pg = (await import("pg")).default;
+    pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
+  }
+  const { rows } = await getPool().query("select key, value from bot_state");
+  for (const key of Object.keys(store)) delete store[key];
+  for (const row of rows) store[row.key] = row.value;
+}
+async function flushDb() {
+  if (!process.env.DATABASE_URL || dirty.size === 0) return;
+  const client = getPool();
+  for (const key of dirty) {
+    await client.query(
+      `insert into bot_state (key, value, updated_at) values ($1, $2::jsonb, now())
+       on conflict (key) do update set value = excluded.value, updated_at = now()`,
+      [key, JSON.stringify(store[key] ?? {})],
+    );
+  }
+  dirty.clear();
+}
+function save(chatId) {
+  if (process.env.DATABASE_URL) {
+    if (chatId) dirty.add(String(chatId));
+    else for (const key of Object.keys(store)) dirty.add(key);
+    return;
+  }
+  const disk = load();
+  if (chatId) disk[String(chatId)] = store[String(chatId)];
+  else Object.assign(disk, store);
+  const tmp = `${STATE_PATH}.tmp`;
+  writeFileSync(tmp, JSON.stringify(disk));
+  renameSync(tmp, STATE_PATH);
+}
+function userOf(chatId) {
+  const key = String(chatId);
+  if (!store[key]) store[key] = blank();
+  return store[key];
+}
+
+const ASK = {
+  squat: "1/3. Присед. Одноповторный максимум, только число.",
+  bench: "2/3. Жим лёжа. Одноповторный максимум, только число.",
+  deadlift: "3/3. Становая. Одноповторный максимум, только число.",
+};
+const STEP = ["squat", "bench", "deadlift"];
+const LIFT_NAME = { squat: "Присед", bench: "Жим", deadlift: "Становая" };
+
+function parseNamed(text, user) {
+  const t = text.toLowerCase().replace(/ё/g, "е");
+  let found = 0;
+  const rules = [
+    [/присед\w*\s*[:=]?\s*(\d+(?:[.,]\d+)?)/, "squat"],
+    [/жим\w*(?:\s+лежа)?\s*[:=]?\s*(\d+(?:[.,]\d+)?)/, "bench"],
+    [/(?:станов\w*|тяга|тягу)\s*[:=]?\s*(\d+(?:[.,]\d+)?)/, "deadlift"],
+  ];
+  for (const [pattern, lift] of rules) {
+    const match = t.match(pattern);
+    if (!match) continue;
+    const value = Number(match[1].replace(",", "."));
+    if (value >= 20 && value <= 500) {
+      user.oneRm[lift] = value;
+      found += 1;
+    }
+  }
+  return found;
+}
+
+function ready(user) {
+  return user.oneRm.squat >= 20 && user.oneRm.bench >= 20 && user.oneRm.deadlift >= 20;
+}
+
+function missingPhase(user) {
+  if (user.oneRm.squat < 20) return "squat";
+  if (user.oneRm.bench < 20) return "bench";
+  if (user.oneRm.deadlift < 20) return "deadlift";
+  return "ready";
+}
+
+const token = readToken();
+export const WEBHOOK_SECRET = "cikl-sbd-hook";
+
+async function api(method, body) {
+  const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!data.ok) throw new Error(`${method}: ${data.description ?? response.status}`);
+  return data.result;
+}
+
+async function reply(chatId, text) {
+  await api("sendMessage", {
+    chat_id: chatId,
+    text: text.slice(0, 4000),
+    reply_markup: KEYBOARD,
+  });
+}
+
+async function sendPlain(chatId, text) {
+  await api("sendMessage", { chat_id: chatId, text: text.slice(0, 4000) });
+}
+
+function ensureStart(user) {
+  if (user.startMonday) return;
+  const now = zonedParts();
+  const thisMonday = mondayOf(now.date);
+  const heavyStillAhead = [1, 3, 5].some((weekday) => {
+    const date = addDays(thisMonday, weekday - 1);
+    return date >= now.date;
+  });
+  user.startMonday = heavyStillAhead ? thisMonday : addDays(thisMonday, 7);
+  user.sent = {};
+  user.doneNote = false;
+}
+
+function enrolledText(user) {
+  const now = zonedParts();
+  const next = upcoming(user, now.date, now.weekday);
+  const lines = [
+    `Присед ${fmt(user.oneRm.squat)}, жим ${fmt(user.oneRm.bench)}, становая ${fmt(user.oneRm.deadlift)}.`,
+    "Сегодня — этот день. Неделя — только текущая. Отчеты — база в чат. Информация — техника.",
+  ];
+  const week = programWeek(user.startMonday, now.date);
+  if (next && !(typeof week === "number" && sessionSpec(week, now.weekday))) {
+    lines.push(`Ближайшая — ${WEEKDAY_NAME[next.weekday]}, ${formatDate(next.date)}.`);
+  }
+  return lines.join("\n");
+}
+
+function weekChunks(user) {
+  const now = zonedParts();
+  const passed = daysBetween(user.startMonday, now.date);
+  if (passed >= 0 && Math.floor(passed / 7) + 1 > 7) {
+    return ["7 недель закрыты. Напиши /start для нового цикла."];
+  }
+  const week = passed < 0 ? 1 : Math.floor(passed / 7) + 1;
+  const monday = addDays(user.startMonday, (week - 1) * 7);
+  const header = `📅 Неделя ${week} / 7\nКак читать: 90 кг — 4 подхода по 5 раз. Подход — один заход. 5 раз — подъёмы в заходе. 70% — от твоего максимума.`;
+  const blocks = [];
+  for (const weekday of [1, 3, 5, 0]) {
+    const session = renderSession(user, week, weekday, true);
+    if (!session) continue;
+    const date = addDays(monday, weekday === 0 ? 6 : weekday - 1);
+    blocks.push(`${formatDate(date)}\n${session}`);
+  }
+  const chunks = [];
+  let buf = header;
+  for (const block of blocks) {
+    const next = `${buf}\n\n${block}`;
+    if (next.length > 3800) {
+      chunks.push(buf);
+      buf = block;
+    } else buf = next;
+  }
+  chunks.push(buf);
+  return chunks;
+}
+
+function dayReport(user, week, weekday) {
+  const spec = sessionSpec(week, weekday);
+  if (!spec) return null;
+  const who = user.name || (user.username ? `@${user.username}` : "Атлет");
+  const lines = [who, `Неделя ${week} · ${WEEKDAY_NAME[weekday]}`];
+  if (spec.max) {
+    for (const lift of ["squat", "bench", "deadlift"]) {
+      const title = lift === "squat" ? "Присед" : lift === "bench" ? "Жим" : "Становая";
+      lines.push("", title);
+      for (const line of attemptLines(lift, user)) {
+        if (line.startsWith("разминка")) continue;
+        lines.push(line);
+      }
+    }
+    return lines.join("\n");
+  }
+  for (const [label, lift, intensity] of spec.blocks) {
+    const rows = liftRows(lift, week, intensity);
+    if (!rows) continue;
+    lines.push("", label);
+    for (const line of workLines(user.oneRm[lift], user.step, rows)) lines.push(line);
+  }
+  return lines.join("\n");
+}
+
+function reportWeek(user) {
+  ensureStart(user);
+  const now = zonedParts();
+  const passed = daysBetween(user.startMonday, now.date);
+  if (passed < 0) return 1;
+  const week = Math.floor(passed / 7) + 1;
+  return week > 7 ? null : week;
+}
+
+async function sendSession(chatId, user, week, weekday) {
+  const text = renderSession(user, week, weekday);
+  if (!text) return false;
+  await reply(chatId, text);
+  return true;
+}
+
+async function onText(chatId, text, from) {
+  if (!process.env.DATABASE_URL) {
+    const fresh = load();
+    if (fresh[String(chatId)]) store[String(chatId)] = fresh[String(chatId)];
+  }
+  const user = userOf(chatId);
+  if (from) {
+    const name = [from.first_name, from.last_name].filter(Boolean).join(" ").trim();
+    if (name) user.name = name;
+    if (from.username) user.username = from.username;
+  }
+  user.phase = STEP.includes(user.phase) || user.phase === "ready" ? user.phase : missingPhase(user);
+  const raw = text.trim();
+  const lower = raw
+    .toLowerCase()
+    .replace(/ё/g, "е")
+    .replace(/\p{Extended_Pictographic}/gu, "")
+    .replace(/[\uFE0F\u200D]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (/^\/start/.test(lower) || lower === "заново") {
+    const freshUser = blank();
+    if (from) {
+      const name = [from.first_name, from.last_name].filter(Boolean).join(" ").trim();
+      if (name) freshUser.name = name;
+      if (from.username) freshUser.username = from.username;
+    }
+    store[String(chatId)] = freshUser;
+    save(chatId);
+    await reply(chatId, `Три максимума по очереди. После третьего сразу пришлю неделю.\n\n${ASK.squat}`);
+    return;
+  }
+
+  if (lower === "информация") {
+    for (const chunk of INFO) await reply(chatId, chunk);
+    return;
+  }
+
+  if (/^(сегодня|неделя|отчеты)$/.test(lower) && !ready(user)) {
+    await reply(chatId, `Сначала максимумы.\n${ASK[user.phase] || ASK.squat}`);
+    return;
+  }
+
+  if (ready(user) && user.phase !== "ready") user.phase = "ready";
+
+  if (ready(user) && lower === "сегодня") {
+    ensureStart(user);
+    save(chatId);
+    const now = zonedParts();
+    const week = programWeek(user.startMonday, now.date);
+    if (daysBetween(user.startMonday, now.date) >= 49) {
+      await reply(chatId, "7 недель закрыты. Напиши /start для нового цикла.");
+      return;
+    }
+    if (!week || !(await sendSession(chatId, user, week, now.weekday))) {
+      const next = upcoming(user, now.date, now.weekday);
+      await reply(chatId, next ? `Сегодня отдых. Ближайшая — ${WEEKDAY_NAME[next.weekday]}, ${formatDate(next.date)}.` : "Сегодня отдых.");
+    }
+    return;
+  }
+
+  if (ready(user) && lower === "неделя") {
+    ensureStart(user);
+    save(chatId);
+    for (const chunk of weekChunks(user)) await reply(chatId, chunk);
+    return;
+  }
+
+  if (ready(user) && lower === "отчеты") {
+    const now = zonedParts();
+    const week = reportWeek(user);
+    if (!week) {
+      save(chatId);
+      await reply(chatId, "7 недель закрыты. Напиши /start для нового цикла.");
+      return;
+    }
+    const text = dayReport(user, week, now.weekday);
+    if (!text) {
+      save(chatId);
+      await reply(chatId, "Сегодня нет тренировки. Отчёт нужен в день приседа, жима или тяги.");
+      return;
+    }
+    try {
+      await sendPlain(REPORT_CHAT, text);
+      user.reported = now.date;
+      save(chatId);
+      await reply(chatId, "В чат отчётов ушла база за сегодня.\nДополни видео рабочих подходов и пришли сюда — перешлю в тот же чат.");
+    } catch (error) {
+      console.error("report", error instanceof Error ? error.message : "error");
+      await reply(chatId, "Не отправилось. Бот должен быть в чате отчётов и иметь право писать.");
+    }
+    return;
+  }
+
+  const named = parseNamed(raw, user);
+  const bare = raw.match(/^\d+(?:[.,]\d+)?$/);
+  if (!named && bare) {
+    const value = Number(bare[0].replace(",", "."));
+    if (value < 20 || value > 500) {
+      await reply(chatId, "Нужен максимум от 20 до 500 кг. Пришли число ещё раз.");
+      return;
+    }
+    const slot = STEP.includes(user.phase) ? user.phase : missingPhase(user);
+    if (slot === "ready") {
+      await reply(chatId, `Сейчас присед ${fmt(user.oneRm.squat)}, жим ${fmt(user.oneRm.bench)}, становая ${fmt(user.oneRm.deadlift)}.\nЗамена: жим 150. Заново все три — /start.`);
+      return;
+    }
+    user.oneRm[slot] = value;
+    const next = STEP[STEP.indexOf(slot) + 1];
+    user.phase = next || "ready";
+    if (user.phase === "ready") {
+      ensureStart(user);
+      save(chatId);
+      await reply(chatId, `${LIFT_NAME[slot]} ${fmt(value)}.\n\n${enrolledText(user)}`);
+      for (const chunk of weekChunks(user)) await reply(chatId, chunk);
+      return;
+    }
+    save(chatId);
+    await reply(chatId, `${LIFT_NAME[slot]} ${fmt(value)}.\n\n${ASK[user.phase]}`);
+    return;
+  }
+  if (named) {
+    user.phase = missingPhase(user);
+    save(chatId);
+    if (ready(user)) {
+      ensureStart(user);
+      save(chatId);
+      await reply(chatId, "Максимумы обновил. Жми «Неделя».");
+      return;
+    }
+    await reply(chatId, ASK[user.phase]);
+    return;
+  }
+  if (!ready(user)) {
+    await reply(chatId, ASK[user.phase] || ASK.squat);
+    return;
+  }
+  await reply(chatId, "Жми «Сегодня», «Неделя», «Отчеты» или «Информация».");
+}
+
+async function onClip(message) {
+  const chatId = message.chat.id;
+  if (!process.env.DATABASE_URL) {
+    const fresh = load();
+    if (fresh[String(chatId)]) store[String(chatId)] = fresh[String(chatId)];
+  }
+  const user = userOf(chatId);
+  const from = message.from;
+  if (from) {
+    const name = [from.first_name, from.last_name].filter(Boolean).join(" ").trim();
+    if (name) user.name = name;
+    if (from.username) user.username = from.username;
+  }
+  if (!ready(user)) {
+    await reply(chatId, `Сначала максимумы.\n${ASK[user.phase] || ASK.squat}`);
+    return;
+  }
+  const who = user.name || (user.username ? `@${user.username}` : "Атлет");
+  const base = { chat_id: REPORT_CHAT, from_chat_id: chatId, message_id: message.message_id };
+  try {
+    try {
+      await api("copyMessage", { ...base, caption: `${who} · видео к отчёту` });
+    } catch {
+      await api("copyMessage", base);
+    }
+    save(chatId);
+    await reply(chatId, "Видео ушло в чат отчётов.");
+  } catch (error) {
+    console.error("clip", error instanceof Error ? error.message : "error");
+    await reply(chatId, "Видео не ушло. Бот должен быть в чате отчётов и иметь право писать.");
+  }
+}
+
+async function remindDue() {
+  const now = zonedParts();
+  if (now.hour !== 23 || now.minute > 5) return;
+  if (process.env.DATABASE_URL) await reloadDb();
+  const disk = process.env.DATABASE_URL ? store : load();
+  for (const [id, user] of Object.entries(disk)) {
+    if (Number(id) < 0 || !ready(user) || !user.startMonday) continue;
+    if (user.reported === now.date || user.reminded === now.date) continue;
+    const week = programWeek(user.startMonday, now.date);
+    if (!week || !sessionSpec(week, now.weekday)) continue;
+    store[id] = user;
+    user.reminded = now.date;
+    save(id);
+    try {
+      await reply(id, "Сегодня была тренировка, отчёта ещё нет. Жми «Отчеты» и пришли видео рабочих подходов.");
+    } catch (error) {
+      console.error("remind", id, error instanceof Error ? error.message : "error");
+    }
+  }
+  await flushDb();
+}
+
+async function processMessage(message) {
+  if (!message || message.chat?.type !== "private") return;
+  const file = message.document;
+  const clip = message.video || message.video_note || (file && String(file.mime_type || "").startsWith("video/"));
+  if (clip) await onClip(message);
+  else if (message.text) await onText(message.chat.id, message.text, message.from);
+}
+
+export async function handleUpdate(update) {
+  await reloadDb();
+  try {
+    await processMessage(update?.message);
+  } finally {
+    await flushDb();
+  }
+}
+
+export async function ensureWebhook(origin) {
+  const url = `${String(origin).replace(/\/$/, "")}/api/telegram`;
+  await api("setWebhook", {
+    url,
+    secret_token: WEBHOOK_SECRET,
+    allowed_updates: ["message"],
+    drop_pending_updates: false,
+  });
+}
+
+export { remindDue };
+
+async function main() {
+  if (!token) {
+    console.error("TELEGRAM_BOT_TOKEN is missing");
+    process.exit(1);
+  }
+  const me = await api("getMe", {});
+  console.log(`polling @${me.username}`);
+  setInterval(() => {
+    remindDue().catch((error) => console.error("remind", error instanceof Error ? error.message : "error"));
+  }, 30000);
+  let offset = 0;
+  for (;;) {
+    try {
+      const updates = await api("getUpdates", { offset, timeout: 25, allowed_updates: ["message"] });
+      for (const update of updates) {
+        offset = update.update_id + 1;
+        const message = update.message;
+        try {
+          await processMessage(message);
+        } catch (error) {
+          console.error("handler", error instanceof Error ? error.message : "error");
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "error";
+      console.error("poll", message);
+      if (message.toLowerCase().includes("webhook")) return;
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  }
+}
+
+if (process.argv.includes("--preview")) {
+  const now = zonedParts();
+  const sample = {
+    phase: "ready",
+    oneRm: { squat: 180, bench: 120, deadlift: 220 },
+    step: 2.5,
+    week: 1,
+    startMonday: mondayOf(now.date),
+    sent: {},
+  };
+  console.log(enrolledText(sample));
+  console.log("\n--- today", now.date, WEEKDAY_NAME[now.weekday]);
+  console.log(renderSession(sample, 1, now.weekday) ?? "(отдых)");
+  const next = upcoming(sample, now.date, now.weekday);
+  console.log("\n--- next", next);
+  if (next) console.log(renderSession(sample, next.week, next.weekday));
+} else if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : "fatal");
+    process.exit(1);
+  });
+}
