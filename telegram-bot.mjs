@@ -605,11 +605,11 @@ function weekChunks(user) {
   return chunks;
 }
 
-function dayReport(user, week, weekday) {
+function dayReport(user, week, weekday, dateStr) {
   const spec = sessionSpec(week, weekday);
   if (!spec) return null;
   const who = user.name || (user.username ? `@${user.username}` : "Атлет");
-  const lines = [who, `Неделя ${week} · ${WEEKDAY_NAME[weekday]}`];
+  const lines = [who, `Неделя ${week} · ${formatDate(dateStr)} · ${WEEKDAY_NAME[weekday]}`];
   if (spec.max) {
     for (const lift of ["squat", "bench", "deadlift"]) {
       const title = lift === "squat" ? "Присед" : lift === "bench" ? "Жим" : "Становая";
@@ -630,20 +630,70 @@ function dayReport(user, week, weekday) {
   return lines.join("\n");
 }
 
-function reportWeek(user) {
-  ensureStart(user);
-  const now = zonedParts();
-  const passed = daysBetween(user.startMonday, now.date);
-  if (passed < 0) return 1;
-  const week = Math.floor(passed / 7) + 1;
-  return week > 7 ? null : week;
-}
-
 async function sendSession(chatId, user, week, weekday) {
   const text = renderSession(user, week, weekday);
   if (!text) return false;
   await reply(chatId, text);
   return true;
+}
+
+async function sendReport(chatId, user, date) {
+  ensureStart(user);
+  const now = zonedParts();
+  if (daysBetween(now.date, date) > 0) {
+    await reply(chatId, "Эта дата ещё не наступила. Напиши день, когда тренировка уже была.");
+    return false;
+  }
+  const week = programWeek(user.startMonday, date);
+  if (!week) {
+    await reply(chatId, "Эта дата вне текущего цикла. Напиши день внутри этих 7 недель.");
+    return false;
+  }
+  const weekday = weekdayOf(date);
+  const text = dayReport(user, week, weekday, date);
+  if (!text) {
+    await reply(chatId, `${formatDate(date)} — выходной, базы не было. Напиши дату тренировки.`);
+    return false;
+  }
+  await sendPlain(REPORT_CHAT, text);
+  user.reports = Array.isArray(user.reports) ? user.reports : [];
+  if (!user.reports.includes(date)) user.reports.push(date);
+  user.reported = date;
+  user.lastReport = date;
+  user.pending = "";
+  save(chatId);
+  await reply(chatId, `В чат отчётов ушла база за ${formatDate(date)}.\nДополни видео рабочих подходов и пришли сюда — перешлю в тот же чат.`);
+  return true;
+}
+
+function weekdayOf(dateStr) {
+  const [year, month, day] = dateStr.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+}
+
+function parseReportDate(raw, today) {
+  const text = raw.trim().toLowerCase().replace(/ё/g, "е");
+  if (text === "сегодня") return today;
+  if (text === "вчера") return addDays(today, -1);
+  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const dotted = text.match(/^(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?$/);
+  let year;
+  let month;
+  let day;
+  if (iso) {
+    year = Number(iso[1]);
+    month = Number(iso[2]);
+    day = Number(iso[3]);
+  } else if (dotted) {
+    day = Number(dotted[1]);
+    month = Number(dotted[2]);
+    year = dotted[3] ? Number(dotted[3]) : Number(today.slice(0, 4));
+    if (year < 100) year += 2000;
+  } else return null;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  return date.toISOString().slice(0, 10);
 }
 
 async function onText(chatId, text, from) {
@@ -693,6 +743,15 @@ async function onText(chatId, text, from) {
   if (ready(user) && user.phase !== "ready") user.phase = "ready";
 
   if (ready(user) && lower === "сегодня") {
+    if (user.pending === "report") {
+      try {
+        await sendReport(chatId, user, zonedParts().date);
+      } catch (error) {
+        console.error("report", error instanceof Error ? error.message : "error");
+        await reply(chatId, "Не отправилось. Бот должен быть в чате отчётов и иметь право писать.");
+      }
+      return;
+    }
     ensureStart(user);
     save(chatId);
     const now = zonedParts();
@@ -716,24 +775,20 @@ async function onText(chatId, text, from) {
   }
 
   if (ready(user) && lower === "отчеты") {
-    const now = zonedParts();
-    const week = reportWeek(user);
-    if (!week) {
-      save(chatId);
-      await reply(chatId, "7 недель закрыты. Напиши /start для нового цикла.");
-      return;
-    }
-    const text = dayReport(user, week, now.weekday);
-    if (!text) {
-      save(chatId);
-      await reply(chatId, "Сегодня нет тренировки. Отчёт нужен в день приседа, жима или тяги.");
+    user.pending = "report";
+    save(chatId);
+    await reply(chatId, "За какой день отчёт?\nНапиши дату тренировки, например 10.12.2026. Можно «сегодня» или «вчера».");
+    return;
+  }
+
+  if (ready(user) && user.pending === "report" && lower !== "неделя" && lower !== "информация") {
+    const date = parseReportDate(raw, zonedParts().date);
+    if (!date) {
+      await reply(chatId, "Не понял дату. Напиши так: 10.12.2026");
       return;
     }
     try {
-      await sendPlain(REPORT_CHAT, text);
-      user.reported = now.date;
-      save(chatId);
-      await reply(chatId, "В чат отчётов ушла база за сегодня.\nДополни видео рабочих подходов и пришли сюда — перешлю в тот же чат.");
+      await sendReport(chatId, user, date);
     } catch (error) {
       console.error("report", error instanceof Error ? error.message : "error");
       await reply(chatId, "Не отправилось. Бот должен быть в чате отчётов и иметь право писать.");
@@ -805,10 +860,11 @@ async function onClip(message) {
     return;
   }
   const who = user.name || (user.username ? `@${user.username}` : "Атлет");
+  const when = user.lastReport ? ` за ${formatDate(user.lastReport)}` : "";
   const base = { chat_id: REPORT_CHAT, from_chat_id: chatId, message_id: message.message_id };
   try {
     try {
-      await api("copyMessage", { ...base, caption: `${who} · видео к отчёту` });
+      await api("copyMessage", { ...base, caption: `${who} · видео к отчёту${when}` });
     } catch {
       await api("copyMessage", base);
     }
@@ -827,14 +883,15 @@ async function remindDue() {
   const disk = process.env.DATABASE_URL ? store : load();
   for (const [id, user] of Object.entries(disk)) {
     if (Number(id) < 0 || !ready(user) || !user.startMonday) continue;
-    if (user.reported === now.date || user.reminded === now.date) continue;
+    const reports = Array.isArray(user.reports) ? user.reports : [];
+    if (reports.includes(now.date) || user.reported === now.date || user.reminded === now.date) continue;
     const week = programWeek(user.startMonday, now.date);
     if (!week || !sessionSpec(week, now.weekday)) continue;
     store[id] = user;
     user.reminded = now.date;
     save(id);
     try {
-      await reply(id, "Сегодня была тренировка, отчёта ещё нет. Жми «Отчеты» и пришли видео рабочих подходов.");
+      await reply(id, "Сегодня была тренировка, отчёта ещё нет. Жми «Отчеты», напиши дату и пришли видео рабочих подходов.");
     } catch (error) {
       console.error("remind", id, error instanceof Error ? error.message : "error");
     }
