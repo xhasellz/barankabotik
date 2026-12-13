@@ -700,16 +700,43 @@ function grantMonth(user) {
 }
 
 function grandfatherExisting() {
-  if (existsSync(BILLING_FLAG)) return;
-  let count = 0;
+  if (existsSync(BILLING_FLAG)) return [];
+  const rows = [];
   for (const [id, user] of Object.entries(store)) {
     if (!/^-?\d+$/.test(id) || !user || typeof user !== "object") continue;
     user.freeForever = true;
     save(id);
-    count += 1;
+    const at = user.username ? `@${user.username}` : "";
+    rows.push(`${id} ${user.name || ""} ${at}`.trim());
   }
-  writeFileSync(BILLING_FLAG, JSON.stringify({ at: new Date().toISOString(), users: count }));
-  console.log("grandfathered", count);
+  writeFileSync(BILLING_FLAG, JSON.stringify({ at: new Date().toISOString(), users: rows.length }));
+  console.log("grandfathered", rows.length);
+  return rows;
+}
+
+async function notifyAdmin(text) {
+  try {
+    await api("sendMessage", { chat_id: 7792236947, text: text.slice(0, 4000) });
+  } catch (error) {
+    console.error("notify", error instanceof Error ? error.message : "error");
+  }
+}
+
+async function notifyNewUser(chatId, user) {
+  const who = user.name || "без имени";
+  const at = user.username ? `@${user.username}` : "без username";
+  const status = user.freeForever ? "сейчас в своих, бесплатно" : "в своих нет, дальше только оплата";
+  await notifyAdmin(`Новый в боте.\n${who}\n${at}\nid: ${chatId}\n${status}\n\nУбрать из своих: кик ${chatId}`);
+}
+
+function resolveUserId(token) {
+  if (/^-?\d+$/.test(token)) return store[token] ? token : "";
+  const name = token.replace(/^@/, "").toLowerCase();
+  for (const [id, user] of Object.entries(store)) {
+    if (!/^-?\d+$/.test(id)) continue;
+    if (String(user?.username || "").toLowerCase() === name) return id;
+  }
+  return "";
 }
 
 function paidDate(user) {
@@ -939,11 +966,17 @@ async function onText(chatId, text, from) {
     const fresh = load();
     if (fresh[String(chatId)]) store[String(chatId)] = fresh[String(chatId)];
   }
+  const key = String(chatId);
+  const isNew = !store[key];
   const user = userOf(chatId);
   if (from) {
     const name = [from.first_name, from.last_name].filter(Boolean).join(" ").trim();
     if (name) user.name = name;
     if (from.username) user.username = from.username;
+  }
+  if (isNew && !isAdmin(from)) {
+    save(chatId);
+    await notifyNewUser(chatId, user);
   }
   user.phase = STEP.includes(user.phase) || user.phase === "ready" ? user.phase : missingPhase(user);
   const raw = text.trim();
@@ -982,6 +1015,27 @@ async function onText(chatId, text, from) {
       await reply(id, `Оплата прошла. Доступ до ${paidDate(target)}. Жми «Неделя».`);
     } catch {
       /* user has not started the bot */
+    }
+    return;
+  }
+
+  const kick = lower.match(/^кик\s+(@?[a-z0-9_]{4,}|\d+)$/);
+  if (kick && isAdmin(from)) {
+    const id = resolveUserId(kick[1]);
+    if (!id) {
+      await reply(chatId, "Такого в боте нет. Нужен id из сообщения о новом.");
+      return;
+    }
+    const target = store[id];
+    target.freeForever = false;
+    target.paidUntil = 0;
+    save(id);
+    const at = target.username ? `@${target.username}` : id;
+    await reply(chatId, `Убрал из своих: ${at}. Дальше только оплата.`);
+    try {
+      await sendPaywall(id);
+    } catch {
+      /* user has not opened the bot */
     }
     return;
   }
@@ -1145,12 +1199,18 @@ async function onClip(message) {
     const fresh = load();
     if (fresh[String(chatId)]) store[String(chatId)] = fresh[String(chatId)];
   }
+  const key = String(chatId);
+  const isNew = !store[key];
   const user = userOf(chatId);
   const from = message.from;
   if (from) {
     const name = [from.first_name, from.last_name].filter(Boolean).join(" ").trim();
     if (name) user.name = name;
     if (from.username) user.username = from.username;
+  }
+  if (isNew && !isAdmin(from)) {
+    save(chatId);
+    await notifyNewUser(chatId, user);
   }
   if (!ready(user)) {
     await reply(chatId, `Сначала максимумы.\n${ASK[user.phase] || ASK.squat}`);
@@ -1249,7 +1309,10 @@ async function main() {
     process.exit(1);
   }
   const me = await api("getMe", {});
-  grandfatherExisting();
+  const kept = grandfatherExisting();
+  if (kept.length) {
+    await notifyAdmin(`Бесплатными оставил тех, кто уже был в боте.\nКик из своих: кик id\n\n${kept.join("\n")}`);
+  }
   console.log(`polling @${me.username}`);
   setInterval(() => {
     remindDue().catch((error) => console.error("remind", error instanceof Error ? error.message : "error"));
