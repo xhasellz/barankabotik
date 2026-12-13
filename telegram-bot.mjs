@@ -761,21 +761,15 @@ const WATCH_UNTIL = Date.parse("2026-12-15T21:50:00Z");
 
 async function announceStart(chatId, user) {
   if (Date.now() >= WATCH_UNTIL) return;
-  const who = user.name || "без имени";
-  const at = user.username ? `@${user.username}` : "без username";
-  const lift = (value) => (value >= 20 ? `${fmt(value)} кг` : "ещё нет");
-  const text = [
-    "Старт в боте",
-    who,
-    at,
-    `id: ${chatId}`,
-    `Присед ${lift(user.oneRm?.squat)} · Жим ${lift(user.oneRm?.bench)} · Становая ${lift(user.oneRm?.deadlift)}`,
-  ].join("\n");
-  try {
-    await sendPlain(REPORT_CHAT, text);
-  } catch (error) {
-    console.error("announce", error instanceof Error ? error.message : "error");
-  }
+  const row = {
+    id: chatId,
+    name: user.name || "",
+    username: user.username || "",
+    squat: user.oneRm?.squat || 0,
+    bench: user.oneRm?.bench || 0,
+    deadlift: user.oneRm?.deadlift || 0,
+  };
+  console.log(`STARTER ${JSON.stringify(row)}`);
 }
 
 function paidDate(user) {
