@@ -559,6 +559,8 @@ function blank() {
     female: false,
     freeForever: false,
     paidUntil: 0,
+    trialUntil: 0,
+    trialDates: [],
   };
 }
 
@@ -688,6 +690,22 @@ function hasAccess(user) {
   return Boolean(user?.freeForever) || (typeof user?.paidUntil === "number" && user.paidUntil > Date.now());
 }
 
+const TRIAL_MS = 3 * 24 * 60 * 60 * 1000;
+
+function ensureTrial(user) {
+  if (hasAccess(user)) return;
+  if (!user.trialUntil) user.trialUntil = Date.now() + TRIAL_MS;
+  if (!Array.isArray(user.trialDates)) user.trialDates = [];
+}
+
+function trialState(user) {
+  if (hasAccess(user)) return "full";
+  if (!user.trialUntil) return "new";
+  if (user.trialUntil <= Date.now()) return "expired";
+  if (user.trialDates.length >= 2) return "used";
+  return "active";
+}
+
 function isAdmin(from) {
   if (!from) return false;
   if (from.id === 7792236947) return true;
@@ -743,10 +761,14 @@ function paidDate(user) {
   return new Intl.DateTimeFormat("ru-RU", { timeZone: TZ, day: "numeric", month: "long" }).format(new Date(user.paidUntil));
 }
 
-async function sendPaywall(chatId) {
+async function sendPaywall(chatId, kind = "done") {
+  const lead =
+    kind === "locked"
+      ? "Неделя и прикидка в тесте закрыты. Два дня по кнопке «Сегодня» уже показывают, как ляжет вес под твои максимумы. Весь цикл и попытки на проходке откроются после оплаты."
+      : "Два дня позади, а это ещё не цикл. Дальше неделя под твои максимумы, прикидка попыток и все 7 недель без обрыва. Оплата на 30 дней, и программа не останавливается.";
   await api("sendMessage", {
     chat_id: chatId,
-    text: "Дальше платно.\n\n200 звёзд на 30 дней или 299₽ картой.\nКто уже был в боте — бесплатно.",
+    text: `${lead}\n\n200 звёзд или 299₽ картой.`,
     reply_markup: {
       inline_keyboard: [
         [{ text: "200 звёзд", callback_data: "pay_stars" }],
@@ -992,6 +1014,8 @@ async function onText(chatId, text, from) {
     const freshUser = blank();
     freshUser.freeForever = Boolean(user.freeForever);
     freshUser.paidUntil = Number(user.paidUntil) || 0;
+    freshUser.trialUntil = Number(user.trialUntil) || 0;
+    freshUser.trialDates = Array.isArray(user.trialDates) ? user.trialDates.slice() : [];
     if (from) {
       const name = [from.first_name, from.last_name].filter(Boolean).join(" ").trim();
       if (name) freshUser.name = name;
@@ -1029,6 +1053,8 @@ async function onText(chatId, text, from) {
     const target = store[id];
     target.freeForever = false;
     target.paidUntil = 0;
+    target.trialUntil = 1;
+    target.trialDates = ["used", "used"];
     save(id);
     const at = target.username ? `@${target.username}` : id;
     await reply(chatId, `Убрал из своих: ${at}. Дальше только оплата.`);
@@ -1040,9 +1066,16 @@ async function onText(chatId, text, from) {
     return;
   }
 
-  if (!hasAccess(user) && !isAdmin(from) && /^(сегодня|неделя|отчеты|информация|прикидочные цифры|женский режим)/.test(lower)) {
-    await sendPaywall(chatId);
-    return;
+  if (!isAdmin(from)) {
+    const state = trialState(user);
+    if ((state === "expired" || state === "used") && /^(сегодня|неделя|отчеты|информация|прикидочные цифры|женский режим)/.test(lower)) {
+      await sendPaywall(chatId, "done");
+      return;
+    }
+    if ((state === "active" || state === "new") && /^(неделя|прикидочные цифры)/.test(lower)) {
+      await sendPaywall(chatId, "locked");
+      return;
+    }
   }
 
   if (lower === "информация") {
@@ -1100,6 +1133,13 @@ async function onText(chatId, text, from) {
     if (!week || !(await sendSession(chatId, user, week, now.weekday))) {
       const next = upcoming(user, now.date, now.weekday);
       await reply(chatId, next ? `Сегодня отдых. Ближайшая — ${WEEKDAY_NAME[next.weekday]}, ${formatDate(next.date)}.` : "Сегодня отдых.");
+      return;
+    }
+    if (!hasAccess(user) && !isAdmin(from)) {
+      ensureTrial(user);
+      if (!user.trialDates.includes(now.date)) user.trialDates.push(now.date);
+      save(chatId);
+      if (user.trialDates.length >= 2) await sendPaywall(chatId, "done");
     }
     return;
   }
@@ -1153,8 +1193,9 @@ async function onText(chatId, text, from) {
       ensureStart(user);
       save(chatId);
       if (!hasAccess(user) && !isAdmin(from)) {
-        await reply(chatId, `${LIFT_NAME[slot]} ${fmt(value)}. Максимумы записал.`);
-        await sendPaywall(chatId);
+        ensureTrial(user);
+        save(chatId);
+        await reply(chatId, `${LIFT_NAME[slot]} ${fmt(value)}. Максимумы записал.\n\nТест на 3 дня. Жми «Сегодня»: открою два тренировочных дня. Неделя и прикидка — после оплаты.`);
         return;
       }
       await reply(chatId, `${LIFT_NAME[slot]} ${fmt(value)}.\n\n${enrolledText(user)}`);
@@ -1172,8 +1213,9 @@ async function onText(chatId, text, from) {
       ensureStart(user);
       save(chatId);
       if (!hasAccess(user) && !isAdmin(from)) {
-        await reply(chatId, "Максимумы обновил.");
-        await sendPaywall(chatId);
+        ensureTrial(user);
+        save(chatId);
+        await reply(chatId, "Максимумы обновил. Жми «Сегодня»: в тесте два тренировочных дня.");
         return;
       }
       await reply(chatId, "Максимумы обновил. Жми «Неделя».");
