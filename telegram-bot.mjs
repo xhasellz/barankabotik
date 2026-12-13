@@ -557,6 +557,8 @@ function blank() {
     reports: [],
     doneNote: false,
     female: false,
+    freeForever: false,
+    paidUntil: 0,
   };
 }
 
@@ -677,6 +679,101 @@ async function reply(chatId, text) {
     text: text.slice(0, 4000),
     reply_markup: keyboardFor(chatId),
   });
+}
+
+const MONTH_MS = 30 * 24 * 60 * 60 * 1000;
+const BILLING_FLAG = `${HOME}/cikl-bot-billing.json`;
+
+function hasAccess(user) {
+  return Boolean(user?.freeForever) || (typeof user?.paidUntil === "number" && user.paidUntil > Date.now());
+}
+
+function isAdmin(from) {
+  if (!from) return false;
+  if (from.id === 7792236947) return true;
+  return String(from.username || "").toLowerCase() === "hasellz";
+}
+
+function grantMonth(user) {
+  const base = Math.max(Date.now(), Number(user.paidUntil) || 0);
+  user.paidUntil = base + MONTH_MS;
+}
+
+function grandfatherExisting() {
+  if (existsSync(BILLING_FLAG)) return;
+  let count = 0;
+  for (const [id, user] of Object.entries(store)) {
+    if (!/^-?\d+$/.test(id) || !user || typeof user !== "object") continue;
+    user.freeForever = true;
+    save(id);
+    count += 1;
+  }
+  writeFileSync(BILLING_FLAG, JSON.stringify({ at: new Date().toISOString(), users: count }));
+  console.log("grandfathered", count);
+}
+
+function paidDate(user) {
+  return new Intl.DateTimeFormat("ru-RU", { timeZone: TZ, day: "numeric", month: "long" }).format(new Date(user.paidUntil));
+}
+
+async function sendPaywall(chatId) {
+  await api("sendMessage", {
+    chat_id: chatId,
+    text: "Дальше платно.\n\n200 звёзд на 30 дней или 299₽ картой.\nКто уже был в боте — бесплатно.",
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: "200 звёзд", callback_data: "pay_stars" }],
+        [{ text: "Картой 299₽", callback_data: "pay_card" }],
+      ],
+    },
+  });
+}
+
+async function sendStarsInvoice(chatId) {
+  const invoice = {
+    chat_id: chatId,
+    title: "Доступ на 30 дней",
+    description: "Тренировки, отчёты и прикидка. 200 звёзд за месяц.",
+    payload: `sub30:${chatId}`,
+    currency: "XTR",
+    prices: [{ label: "30 дней", amount: 200 }],
+  };
+  try {
+    await api("sendInvoice", invoice);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (!/provider_token/i.test(message)) throw error;
+    await api("sendInvoice", { ...invoice, provider_token: "" });
+  }
+}
+
+async function onCallback(query) {
+  const chatId = query.message?.chat?.id;
+  try {
+    await api("answerCallbackQuery", { callback_query_id: query.id });
+  } catch {
+    /* already answered */
+  }
+  if (!chatId || query.message?.chat?.type !== "private") return;
+  if (query.data === "pay_stars") {
+    await sendStarsInvoice(chatId);
+    return;
+  }
+  if (query.data === "pay_card") {
+    await api("sendMessage", {
+      chat_id: chatId,
+      text: `Картой: 299₽ за 30 дней.\nНапиши @hasellz и пришли свой id: ${chatId}\nПосле оплаты доступ откроется.`,
+      reply_markup: { inline_keyboard: [[{ text: "Написать @hasellz", url: "https://t.me/hasellz" }]] },
+    });
+  }
+}
+
+async function onPaid(message) {
+  const chatId = message.chat.id;
+  const user = userOf(chatId);
+  grantMonth(user);
+  save(chatId);
+  await reply(chatId, `Оплата звёздами прошла. Доступ до ${paidDate(user)}. Жми «Неделя».`);
 }
 
 async function sendPlain(chatId, text) {
@@ -860,6 +957,8 @@ async function onText(chatId, text, from) {
 
   if (/^\/start/.test(lower) || lower === "заново") {
     const freshUser = blank();
+    freshUser.freeForever = Boolean(user.freeForever);
+    freshUser.paidUntil = Number(user.paidUntil) || 0;
     if (from) {
       const name = [from.first_name, from.last_name].filter(Boolean).join(" ").trim();
       if (name) freshUser.name = name;
@@ -867,7 +966,28 @@ async function onText(chatId, text, from) {
     }
     store[String(chatId)] = freshUser;
     save(chatId);
-    await reply(chatId, `Три максимума по очереди. После третьего сразу пришлю неделю.\n\n${ASK.squat}`);
+    const open = hasAccess(freshUser) || isAdmin(from);
+    await reply(chatId, open ? `Три максимума по очереди. После третьего сразу пришлю неделю.\n\n${ASK.squat}` : `Три максимума по очереди. Программу открою после оплаты.\n\n${ASK.squat}`);
+    return;
+  }
+
+  const grant = raw.match(/^доступ\s+(-?\d+)$/i);
+  if (grant && isAdmin(from)) {
+    const id = grant[1];
+    const target = userOf(id);
+    grantMonth(target);
+    save(id);
+    await reply(chatId, `Доступ для ${id} открыт до ${paidDate(target)}.`);
+    try {
+      await reply(id, `Оплата прошла. Доступ до ${paidDate(target)}. Жми «Неделя».`);
+    } catch {
+      /* user has not started the bot */
+    }
+    return;
+  }
+
+  if (!hasAccess(user) && !isAdmin(from) && /^(сегодня|неделя|отчеты|информация|прикидочные цифры|женский режим)/.test(lower)) {
+    await sendPaywall(chatId);
     return;
   }
 
@@ -978,6 +1098,11 @@ async function onText(chatId, text, from) {
     if (user.phase === "ready") {
       ensureStart(user);
       save(chatId);
+      if (!hasAccess(user) && !isAdmin(from)) {
+        await reply(chatId, `${LIFT_NAME[slot]} ${fmt(value)}. Максимумы записал.`);
+        await sendPaywall(chatId);
+        return;
+      }
       await reply(chatId, `${LIFT_NAME[slot]} ${fmt(value)}.\n\n${enrolledText(user)}`);
       for (const chunk of weekChunks(user)) await reply(chatId, chunk);
       return;
@@ -992,6 +1117,11 @@ async function onText(chatId, text, from) {
     if (ready(user)) {
       ensureStart(user);
       save(chatId);
+      if (!hasAccess(user) && !isAdmin(from)) {
+        await reply(chatId, "Максимумы обновил.");
+        await sendPaywall(chatId);
+        return;
+      }
       await reply(chatId, "Максимумы обновил. Жми «Неделя».");
       return;
     }
@@ -1000,6 +1130,10 @@ async function onText(chatId, text, from) {
   }
   if (!ready(user)) {
     await reply(chatId, ASK[user.phase] || ASK.squat);
+    return;
+  }
+  if (!hasAccess(user) && !isAdmin(from)) {
+    await sendPaywall(chatId);
     return;
   }
   await reply(chatId, "Жми «Сегодня», «Неделя», «Отчеты» или «Информация».");
@@ -1020,6 +1154,10 @@ async function onClip(message) {
   }
   if (!ready(user)) {
     await reply(chatId, `Сначала максимумы.\n${ASK[user.phase] || ASK.squat}`);
+    return;
+  }
+  if (!hasAccess(user) && !isAdmin(message.from)) {
+    await sendPaywall(chatId);
     return;
   }
   if (user.pending !== "video" || !user.lastReport) {
@@ -1043,7 +1181,7 @@ async function remindDue() {
   if (process.env.DATABASE_URL) await reloadDb();
   const disk = process.env.DATABASE_URL ? store : load();
   for (const [id, user] of Object.entries(disk)) {
-    if (Number(id) < 0 || !ready(user) || !user.startMonday) continue;
+    if (Number(id) < 0 || !ready(user) || !user.startMonday || !hasAccess(user)) continue;
     const reports = Array.isArray(user.reports) ? user.reports : [];
     if (reports.includes(now.date) || user.reported === now.date || user.reminded === now.date) continue;
     const week = programWeek(user.startMonday, now.date);
@@ -1062,16 +1200,32 @@ async function remindDue() {
 
 async function processMessage(message) {
   if (!message || message.chat?.type !== "private") return;
+  if (message.successful_payment) {
+    await onPaid(message);
+    return;
+  }
   const file = message.document;
   const clip = message.video || message.video_note || (file && String(file.mime_type || "").startsWith("video/"));
   if (clip) await onClip(message);
   else if (message.text) await onText(message.chat.id, message.text, message.from);
 }
 
+async function dispatchUpdate(update) {
+  if (update?.pre_checkout_query) {
+    await api("answerPreCheckoutQuery", { pre_checkout_query_id: update.pre_checkout_query.id, ok: true });
+    return;
+  }
+  if (update?.callback_query) {
+    await onCallback(update.callback_query);
+    return;
+  }
+  await processMessage(update?.message);
+}
+
 export async function handleUpdate(update) {
   await reloadDb();
   try {
-    await processMessage(update?.message);
+    await dispatchUpdate(update);
   } finally {
     await flushDb();
   }
@@ -1082,7 +1236,7 @@ export async function ensureWebhook(origin) {
   await api("setWebhook", {
     url,
     secret_token: WEBHOOK_SECRET,
-    allowed_updates: ["message"],
+    allowed_updates: ["message", "callback_query", "pre_checkout_query"],
     drop_pending_updates: false,
   });
 }
@@ -1095,6 +1249,7 @@ async function main() {
     process.exit(1);
   }
   const me = await api("getMe", {});
+  grandfatherExisting();
   console.log(`polling @${me.username}`);
   setInterval(() => {
     remindDue().catch((error) => console.error("remind", error instanceof Error ? error.message : "error"));
@@ -1102,12 +1257,15 @@ async function main() {
   let offset = 0;
   for (;;) {
     try {
-      const updates = await api("getUpdates", { offset, timeout: 25, allowed_updates: ["message"] });
+      const updates = await api("getUpdates", {
+        offset,
+        timeout: 25,
+        allowed_updates: ["message", "callback_query", "pre_checkout_query"],
+      });
       for (const update of updates) {
         offset = update.update_id + 1;
-        const message = update.message;
         try {
-          await processMessage(message);
+          await dispatchUpdate(update);
         } catch (error) {
           console.error("handler", error instanceof Error ? error.message : "error");
         }
