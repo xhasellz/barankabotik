@@ -219,6 +219,36 @@ function liftBlock(label, lift, intensity, user) {
   return lines;
 }
 
+function projectionText(user) {
+  const lifts = [
+    ["Присед", "squat"],
+    ["Жим", "bench"],
+    ["Становая", "deadlift"],
+  ];
+  const attempts = [
+    [90, "первая, должна быть чистой"],
+    [100, "вторая, текущий максимум"],
+    [102.5, "третья, если вторая прошла легко"],
+  ];
+  const lines = [
+    "Прикидка на проходку. Считается от твоих максимумов, шаг 2,5 кг.",
+    "Теория цикла: если на 5-й неделе 90% прошли без развала, третья попытка это 102,5%. Вторую еле встал — третью не бери. Только со страхующим.",
+  ];
+  if (user.female) lines.push("Женский режим проходку не делает. Ниже цифры обычного цикла.");
+  let nowSum = 0;
+  let topSum = 0;
+  for (const [title, lift] of lifts) {
+    const max = user.oneRm[lift];
+    const third = kgOf(max, 102.5, user.step);
+    nowSum += max;
+    topSum += third;
+    lines.push("", `${title}, сейчас ${fmt(max)} кг`);
+    for (const [pct, name] of attempts) lines.push(`${name}: ${fmt(kgOf(max, pct, user.step))} кг`);
+  }
+  lines.push("", `Сумма сейчас ${fmt(nowSum)} кг. Если закроешь все третьи — ${fmt(topSum)} кг.`);
+  return lines.join("\n");
+}
+
 function attemptLines(lift, user) {
   const rows = [
     [50, 5, 1, "разминка"],
@@ -253,6 +283,7 @@ function keyboardFor(chatId) {
       [{ text: "⚡️ Сегодня" }, { text: "📅 Неделя" }],
       [{ text: "📊 Отчеты" }, { text: "ℹ️ Информация" }],
       [{ text: mode }],
+      [{ text: "ПРИКИДОЧНЫЕ ЦИФРЫ" }],
     ],
     resize_keyboard: true,
   };
@@ -855,6 +886,15 @@ async function onText(chatId, text, from) {
         ? "Женский режим включён. Это гипертрофия, не пауэрлифтинг: присед и жим на повторы, вместо становой румынская, дальше ягодицы и ноги. Руки коротко. Ещё раз на кнопку — выключится."
         : "Женский режим выключен. Снова обычная программа.",
     );
+    return;
+  }
+
+  if (/^прикидочные цифры/.test(lower)) {
+    if (!ready(user)) {
+      await reply(chatId, `Сначала максимумы.\n${ASK[user.phase] || ASK.squat}`);
+      return;
+    }
+    await reply(chatId, projectionText(user));
     return;
   }
 
