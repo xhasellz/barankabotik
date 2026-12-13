@@ -757,6 +757,27 @@ function resolveUserId(token) {
   return "";
 }
 
+const WATCH_UNTIL = Date.parse("2026-12-15T21:50:00Z");
+
+async function announceStart(chatId, user) {
+  if (Date.now() >= WATCH_UNTIL) return;
+  const who = user.name || "без имени";
+  const at = user.username ? `@${user.username}` : "без username";
+  const lift = (value) => (value >= 20 ? `${fmt(value)} кг` : "ещё нет");
+  const text = [
+    "Старт в боте",
+    who,
+    at,
+    `id: ${chatId}`,
+    `Присед ${lift(user.oneRm?.squat)} · Жим ${lift(user.oneRm?.bench)} · Становая ${lift(user.oneRm?.deadlift)}`,
+  ].join("\n");
+  try {
+    await sendPlain(REPORT_CHAT, text);
+  } catch (error) {
+    console.error("announce", error instanceof Error ? error.message : "error");
+  }
+}
+
 function paidDate(user) {
   return new Intl.DateTimeFormat("ru-RU", { timeZone: TZ, day: "numeric", month: "long" }).format(new Date(user.paidUntil));
 }
@@ -1023,6 +1044,7 @@ async function onText(chatId, text, from) {
     }
     store[String(chatId)] = freshUser;
     save(chatId);
+    await announceStart(chatId, freshUser);
     const open = hasAccess(freshUser) || isAdmin(from);
     await reply(chatId, open ? `Три максимума по очереди. После третьего сразу пришлю неделю.\n\n${ASK.squat}` : `Три максимума по очереди. Программу открою после оплаты.\n\n${ASK.squat}`);
     return;
@@ -1195,10 +1217,12 @@ async function onText(chatId, text, from) {
       if (!hasAccess(user) && !isAdmin(from)) {
         ensureTrial(user);
         save(chatId);
+        await announceStart(chatId, user);
         await reply(chatId, `${LIFT_NAME[slot]} ${fmt(value)}. Максимумы записал.\n\nТест на 3 дня. Жми «Сегодня»: открою два тренировочных дня. Неделя и прикидка — после оплаты.`);
         return;
       }
       await reply(chatId, `${LIFT_NAME[slot]} ${fmt(value)}.\n\n${enrolledText(user)}`);
+      await announceStart(chatId, user);
       for (const chunk of weekChunks(user)) await reply(chatId, chunk);
       return;
     }
@@ -1215,9 +1239,11 @@ async function onText(chatId, text, from) {
       if (!hasAccess(user) && !isAdmin(from)) {
         ensureTrial(user);
         save(chatId);
+        await announceStart(chatId, user);
         await reply(chatId, "Максимумы обновил. Жми «Сегодня»: в тесте два тренировочных дня.");
         return;
       }
+      await announceStart(chatId, user);
       await reply(chatId, "Максимумы обновил. Жми «Неделя».");
       return;
     }
