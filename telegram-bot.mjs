@@ -120,6 +120,16 @@ const POOLS = {
     ["Французский жим", "лёжа, опускаешь гриф или гантели ко лбу. Локти не разъезжаются", 3, 8],
     ["Разгибания канатом", "блок, канат вниз. Внизу кисти развернуть в стороны", 3, 10],
   ],
+  glutes: [
+    ["Болгарские выпады", "задняя нога на лавке, корпус чуть вперёд. Переднее колено по носку", 3, 10],
+    ["Румынская тяга", "ноги почти прямые, штанга скользит по бёдрам, таз назад. До пола не опускать", 3, 8],
+    ["Жим ногами", "стопы выше середины платформы, упор в пятку. Поясницу от спинки не отрывать", 3, 12],
+    ["Отведение бедра", "в тренажёре или кроссовере в сторону. Задержи, когда нога ушла в сторону", 3, 15],
+    ["Мах ногой назад", "у кроссовера, корпус наклонён, нога идёт назад и вверх. Без раскачки", 3, 12],
+    ["Сгибания ног", "в тренажёре, пятки к ягодицам. Задняя поверхность бедра", 3, 12],
+    ["Выпады назад", "шаг назад, заднее колено к полу. Корпус чуть наклонён", 3, 10],
+    ["Обратная гиперэкстензия", "бёдра на подушке, ноги поднимаешь до линии корпуса. Без рывка", 3, 12],
+  ],
 };
 
 function weekPlan(week) {
@@ -218,7 +228,8 @@ function attemptLines(lift, user) {
     [100, 1, 1, "вторая"],
     [102.5, 1, 1, "третья, по самочувствию"],
   ];
-  return rows.map(([pct, reps, sets, name]) => {
+  const used = user.female ? rows.filter((row) => row[0] < 102) : rows;
+  return used.map(([pct, reps, sets, name]) => {
     return `${name}: ${fmt(kgOf(user.oneRm[lift], pct, user.step))} кг — ${setsReps(sets, reps)}`;
   });
 }
@@ -229,9 +240,23 @@ const KEYBOARD = {
   keyboard: [
     [{ text: "⚡️ Сегодня" }, { text: "📅 Неделя" }],
     [{ text: "📊 Отчеты" }, { text: "ℹ️ Информация" }],
+    [{ text: "ЖЕНСКИЙ РЕЖИМ" }],
   ],
   resize_keyboard: true,
 };
+
+function keyboardFor(chatId) {
+  const user = store[String(chatId)];
+  const mode = user?.female ? "ЖЕНСКИЙ РЕЖИМ: ВКЛ" : "ЖЕНСКИЙ РЕЖИМ";
+  return {
+    keyboard: [
+      [{ text: "⚡️ Сегодня" }, { text: "📅 Неделя" }],
+      [{ text: "📊 Отчеты" }, { text: "ℹ️ Информация" }],
+      [{ text: mode }],
+    ],
+    resize_keyboard: true,
+  };
+}
 
 const INFO = [
   [
@@ -360,18 +385,42 @@ function sessionSpec(week, weekday) {
   return days[weekday] ?? null;
 }
 
+function femaleBase(rows) {
+  const wave = rows.length >= 3 ? rows.slice(1) : rows;
+  return wave.map(([pct, reps, sets]) => [pct, reps, sets > 2 ? sets - 1 : sets]);
+}
+
+function reshapeFemale(spec, week) {
+  const titles = {
+    squat: "🦵 Пн · присед",
+    deadlift: "⛓ Пт · становая",
+    bench: spec.slot === 4 ? "📅 Вс · ягодицы" : "💪 Ср · жим",
+    arms: "📅 Вс · ягодицы",
+  };
+  return {
+    ...spec,
+    title: titles[spec.pool] || spec.title,
+    blocks: spec.blocks.slice(0, 1),
+    pool: "glutes",
+    count: week >= 6 ? 3 : 4,
+    arm: spec.pool === "bench" || spec.pool === "arms",
+  };
+}
+
 function renderSession(user, week, weekday, compact = false) {
-  const spec = sessionSpec(week, weekday);
+  let spec = sessionSpec(week, weekday);
   if (!spec) return null;
+  if (user.female && !spec.max) spec = reshapeFemale(spec, week);
   const lines = [];
   if (!compact) {
     lines.push(`📅 Неделя ${week} из 7 · ${WEEKDAY_NAME[weekday]}`, "");
+    if (user.female) lines.push("Женский режим: база короче, одно движение. Дальше ягодицы и ноги.");
     lines.push("Как читать: 90 кг — 4 подхода по 5 раз. Подход — один заход к штанге. 5 раз — сколько подъёмов в этом заходе. 70% — доля от твоего максимума.");
     lines.push("");
   }
   lines.push(spec.title);
   if (spec.max) {
-    lines.push("Три движения. Между ними 5–8 мин. Третью попытку можно пропустить.");
+    lines.push(user.female ? "Три движения, без третьей попытки. Между ними 5–8 мин." : "Три движения. Между ними 5–8 мин. Третью попытку можно пропустить.");
     for (const lift of ["squat", "bench", "deadlift"]) {
       const title = lift === "squat" ? "Присед" : lift === "bench" ? "Жим лёжа" : "Становая";
       lines.push("", title, ...attemptLines(lift, user), CUE[lift]);
@@ -379,8 +428,9 @@ function renderSession(user, week, weekday, compact = false) {
     return lines.join("\n");
   }
   for (const [label, lift, intensity] of spec.blocks) {
-    const rows = liftRows(lift, week, intensity);
+    let rows = liftRows(lift, week, intensity);
     if (!rows) continue;
+    if (user.female) rows = femaleBase(rows);
     const first = rows[0][0];
     lines.push("", label);
     lines.push(warmupLine(user.oneRm[lift], user.step, first));
@@ -390,6 +440,10 @@ function renderSession(user, week, weekday, compact = false) {
   const count = spec.count ?? (week >= 4 ? 2 : 3);
   lines.push("", "Подсобка");
   lines.push(...pickAcc(spec.pool, week, spec.slot, count));
+  if (spec.arm) {
+    const [name, note] = POOLS.arms[(week + spec.slot) % POOLS.arms.length];
+    lines.push(`— ${name} — ${setsReps(2, 12)}`, `${note}. Руки коротко, не до отказа.`);
+  }
   lines.push("", "Отдых между тяжёлыми подходами 3–4 мин. Между лёгкими и подсобкой — 2 мин.");
   return lines.join("\n");
 }
@@ -423,6 +477,7 @@ function blank() {
     sent: {},
     reports: [],
     doneNote: false,
+    female: false,
   };
 }
 
@@ -541,7 +596,7 @@ async function reply(chatId, text) {
   await api("sendMessage", {
     chat_id: chatId,
     text: text.slice(0, 4000),
-    reply_markup: KEYBOARD,
+    reply_markup: keyboardFor(chatId),
   });
 }
 
@@ -584,7 +639,9 @@ function weekChunks(user) {
   }
   const week = passed < 0 ? 1 : Math.floor(passed / 7) + 1;
   const monday = addDays(user.startMonday, (week - 1) * 7);
-  const header = `📅 Неделя ${week} / 7\nКак читать: 90 кг — 4 подхода по 5 раз. Подход — один заход. 5 раз — подъёмы в заходе. 70% — от твоего максимума.`;
+  const header = user.female
+    ? `📅 Неделя ${week} / 7 · женский режим\nБаза короче, одно движение в день. Подсобка — ягодицы и ноги. Руки коротко.`
+    : `📅 Неделя ${week} / 7\nКак читать: 90 кг — 4 подхода по 5 раз. Подход — один заход. 5 раз — подъёмы в заходе. 70% — от твоего максимума.`;
   const blocks = [];
   for (const weekday of [1, 3, 5, 0]) {
     const session = renderSession(user, week, weekday, true);
@@ -737,6 +794,19 @@ async function onText(chatId, text, from) {
 
   if (lower === "информация") {
     for (const chunk of INFO) await reply(chatId, chunk);
+    return;
+  }
+
+  if (/^женский режим/.test(lower)) {
+    user.female = !user.female;
+    user.pending = user.pending === "report" ? "" : user.pending;
+    save(chatId);
+    await reply(
+      chatId,
+      user.female
+        ? "Женский режим включён. База короче: одно соревновательное движение в день. Дальше ягодицы и ноги. Руки только коротко в дни жима. Ещё раз на кнопку — выключится."
+        : "Женский режим выключен. Снова обычная программа.",
+    );
     return;
   }
 
