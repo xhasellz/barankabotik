@@ -122,7 +122,7 @@ const POOLS = {
   ],
   glutes: [
     ["Болгарские выпады", "задняя нога на лавке, корпус чуть вперёд. Переднее колено по носку", 3, 10],
-    ["Румынская тяга", "ноги почти прямые, штанга скользит по бёдрам, таз назад. До пола не опускать", 3, 8],
+    ["Зашагивания на тумбу", "шаг на тумбу, толчок пяткой, корпус чуть вперёд. Вторая нога не отталкивается", 3, 10],
     ["Жим ногами", "стопы выше середины платформы, упор в пятку. Поясницу от спинки не отрывать", 3, 12],
     ["Отведение бедра", "в тренажёре или кроссовере в сторону. Задержи, когда нога ушла в сторону", 3, 15],
     ["Мах ногой назад", "у кроссовера, корпус наклонён, нога идёт назад и вверх. Без раскачки", 3, 12],
@@ -228,7 +228,7 @@ function attemptLines(lift, user) {
     [100, 1, 1, "вторая"],
     [102.5, 1, 1, "третья, по самочувствию"],
   ];
-  const used = user.female ? rows.filter((row) => row[0] < 102) : rows;
+  const used = rows;
   return used.map(([pct, reps, sets, name]) => {
     return `${name}: ${fmt(kgOf(user.oneRm[lift], pct, user.step))} кг — ${setsReps(sets, reps)}`;
   });
@@ -385,42 +385,95 @@ function sessionSpec(week, weekday) {
   return days[weekday] ?? null;
 }
 
-function femaleBase(rows) {
-  const wave = rows.length >= 3 ? rows.slice(1) : rows;
-  return wave.map(([pct, reps, sets]) => [pct, reps, sets > 2 ? sets - 1 : sets]);
+const FEMALE_MAIN = {
+  squat: [
+    [65, 10, 3],
+    [67.5, 10, 3],
+    [70, 8, 4],
+    [65, 12, 3],
+    [70, 8, 4],
+    [55, 10, 2],
+    [65, 10, 3],
+  ],
+  bench: [
+    [60, 10, 3],
+    [62.5, 10, 3],
+    [65, 8, 3],
+    [60, 12, 3],
+    [65, 8, 4],
+    [50, 12, 2],
+    [60, 10, 3],
+  ],
+  rdl: [
+    [50, 10, 3],
+    [52.5, 10, 3],
+    [55, 8, 4],
+    [50, 12, 3],
+    [55, 8, 4],
+    [45, 10, 2],
+    [50, 10, 3],
+  ],
+};
+
+function femaleDay(weekday) {
+  return {
+    1: { title: "Пн · ноги", kind: "squat", slot: 1, count: 4 },
+    3: { title: "Ср · жим", kind: "bench", slot: 2, count: 3, arm: true },
+    5: { title: "Пт · румынская", kind: "rdl", slot: 3, count: 4 },
+    0: { title: "Вс · ягодицы", kind: "pump", slot: 4, count: 4, arm: true },
+  }[weekday] ?? null;
 }
 
-function reshapeFemale(spec, week) {
-  const titles = {
-    squat: "🦵 Пн · присед",
-    deadlift: "⛓ Пт · становая",
-    bench: spec.slot === 4 ? "📅 Вс · ягодицы" : "💪 Ср · жим",
-    arms: "📅 Вс · ягодицы",
-  };
-  return {
-    ...spec,
-    title: titles[spec.pool] || spec.title,
-    blocks: spec.blocks.slice(0, 1),
-    pool: "glutes",
-    count: week >= 6 ? 3 : 4,
-    arm: spec.pool === "bench" || spec.pool === "arms",
-  };
+function renderFemale(user, week, weekday, compact) {
+  const spec = femaleDay(weekday);
+  if (!spec) return null;
+  const lines = [];
+  if (!compact) {
+    lines.push(`Неделя ${week} из 7 · ${WEEKDAY_NAME[weekday]}`, "");
+    lines.push("Гипертрофия: повторы, не проходка и не тяжёлые двойки. В запасе оставляй 1–2 раза.");
+    lines.push("");
+  }
+  lines.push(spec.title);
+  if (spec.kind !== "pump") {
+    const [pct, reps, sets] = FEMALE_MAIN[spec.kind][week - 1];
+    const lift = spec.kind === "rdl" ? "deadlift" : spec.kind;
+    const label = spec.kind === "squat" ? "Присед" : spec.kind === "bench" ? "Жим лёжа" : "Румынская тяга";
+    lines.push("", label);
+    lines.push(warmupLine(user.oneRm[lift], user.step, pct));
+    const fromDead = spec.kind === "rdl" ? " от максимума становой, это не сама становая" : "";
+    lines.push(`${fmt(kgOf(user.oneRm[lift], pct, user.step))} кг — ${setsReps(sets, reps)} (${pctText(pct)}%${fromDead})`);
+    if (spec.kind === "rdl") {
+      lines.push("Таз назад, гриф скользит по бёдрам, колени мягкие. Внизу растяни ягодицу и заднюю поверхность. С пола не рвать.");
+    } else if (spec.kind === "squat") {
+      lines.push("Глубина спокойная, без отбива. Это не тяжёлый присед на мало повторов.");
+    } else {
+      lines.push("Лопатки вместе, без отбива. Не в отказ.");
+    }
+  }
+  const count = week === 6 ? Math.max(2, spec.count - 1) : spec.count;
+  lines.push("", "Подсобка");
+  lines.push(...pickAcc("glutes", week, spec.slot, count));
+  if (spec.arm) {
+    const [name, note] = POOLS.arms[(week + spec.slot) % POOLS.arms.length];
+    lines.push(`— ${name} — ${setsReps(2, 12)}`, `${note}. Руки коротко, не до отказа.`);
+  }
+  lines.push("", "Отдых 1,5–2 мин.");
+  return lines.join("\n");
 }
 
 function renderSession(user, week, weekday, compact = false) {
-  let spec = sessionSpec(week, weekday);
+  if (user.female) return renderFemale(user, week, weekday, compact);
+  const spec = sessionSpec(week, weekday);
   if (!spec) return null;
-  if (user.female && !spec.max) spec = reshapeFemale(spec, week);
   const lines = [];
   if (!compact) {
     lines.push(`📅 Неделя ${week} из 7 · ${WEEKDAY_NAME[weekday]}`, "");
-    if (user.female) lines.push("Женский режим: база короче, одно движение. Дальше ягодицы и ноги.");
     lines.push("Как читать: 90 кг — 4 подхода по 5 раз. Подход — один заход к штанге. 5 раз — сколько подъёмов в этом заходе. 70% — доля от твоего максимума.");
     lines.push("");
   }
   lines.push(spec.title);
   if (spec.max) {
-    lines.push(user.female ? "Три движения, без третьей попытки. Между ними 5–8 мин." : "Три движения. Между ними 5–8 мин. Третью попытку можно пропустить.");
+    lines.push("Три движения. Между ними 5–8 мин. Третью попытку можно пропустить.");
     for (const lift of ["squat", "bench", "deadlift"]) {
       const title = lift === "squat" ? "Присед" : lift === "bench" ? "Жим лёжа" : "Становая";
       lines.push("", title, ...attemptLines(lift, user), CUE[lift]);
@@ -428,9 +481,8 @@ function renderSession(user, week, weekday, compact = false) {
     return lines.join("\n");
   }
   for (const [label, lift, intensity] of spec.blocks) {
-    let rows = liftRows(lift, week, intensity);
+    const rows = liftRows(lift, week, intensity);
     if (!rows) continue;
-    if (user.female) rows = femaleBase(rows);
     const first = rows[0][0];
     lines.push("", label);
     lines.push(warmupLine(user.oneRm[lift], user.step, first));
@@ -440,10 +492,6 @@ function renderSession(user, week, weekday, compact = false) {
   const count = spec.count ?? (week >= 4 ? 2 : 3);
   lines.push("", "Подсобка");
   lines.push(...pickAcc(spec.pool, week, spec.slot, count));
-  if (spec.arm) {
-    const [name, note] = POOLS.arms[(week + spec.slot) % POOLS.arms.length];
-    lines.push(`— ${name} — ${setsReps(2, 12)}`, `${note}. Руки коротко, не до отказа.`);
-  }
   lines.push("", "Отдых между тяжёлыми подходами 3–4 мин. Между лёгкими и подсобкой — 2 мин.");
   return lines.join("\n");
 }
@@ -457,7 +505,7 @@ function upcoming(user, dateStr, weekday) {
       if (daysBetween(user.startMonday, date) < 0) continue;
       return null;
     }
-    if (sessionSpec(week, nextWeekday)) return { date, weekday: nextWeekday, week };
+    if (user.female ? femaleDay(nextWeekday) : sessionSpec(week, nextWeekday)) return { date, weekday: nextWeekday, week };
   }
   return null;
 }
@@ -625,7 +673,7 @@ function enrolledText(user) {
     "Сегодня — этот день. Неделя — только текущая. Отчеты — база в чат. Информация — техника.",
   ];
   const week = programWeek(user.startMonday, now.date);
-  if (next && !(typeof week === "number" && sessionSpec(week, now.weekday))) {
+  if (next && !(typeof week === "number" && (user.female ? femaleDay(now.weekday) : sessionSpec(week, now.weekday)))) {
     lines.push(`Ближайшая — ${WEEKDAY_NAME[next.weekday]}, ${formatDate(next.date)}.`);
   }
   return lines.join("\n");
@@ -640,7 +688,7 @@ function weekChunks(user) {
   const week = passed < 0 ? 1 : Math.floor(passed / 7) + 1;
   const monday = addDays(user.startMonday, (week - 1) * 7);
   const header = user.female
-    ? `📅 Неделя ${week} / 7 · женский режим\nБаза короче, одно движение в день. Подсобка — ягодицы и ноги. Руки коротко.`
+    ? `Неделя ${week} / 7 · женский режим\nГипертрофия, не пауэрлифтинг. Присед и жим на повторы. Вместо становой — румынская. Дальше ягодицы и ноги, руки коротко.`
     : `📅 Неделя ${week} / 7\nКак читать: 90 кг — 4 подхода по 5 раз. Подход — один заход. 5 раз — подъёмы в заходе. 70% — от твоего максимума.`;
   const blocks = [];
   for (const weekday of [1, 3, 5, 0]) {
@@ -804,7 +852,7 @@ async function onText(chatId, text, from) {
     await reply(
       chatId,
       user.female
-        ? "Женский режим включён. База короче: одно соревновательное движение в день. Дальше ягодицы и ноги. Руки только коротко в дни жима. Ещё раз на кнопку — выключится."
+        ? "Женский режим включён. Это гипертрофия, не пауэрлифтинг: присед и жим на повторы, вместо становой румынская, дальше ягодицы и ноги. Руки коротко. Ещё раз на кнопку — выключится."
         : "Женский режим выключен. Снова обычная программа.",
     );
     return;
@@ -959,7 +1007,7 @@ async function remindDue() {
     const reports = Array.isArray(user.reports) ? user.reports : [];
     if (reports.includes(now.date) || user.reported === now.date || user.reminded === now.date) continue;
     const week = programWeek(user.startMonday, now.date);
-    if (!week || !sessionSpec(week, now.weekday)) continue;
+    if (!week || !(user.female ? femaleDay(now.weekday) : sessionSpec(week, now.weekday))) continue;
     store[id] = user;
     user.reminded = now.date;
     save(id);
