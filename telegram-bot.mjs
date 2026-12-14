@@ -266,6 +266,40 @@ function attemptLines(lift, user) {
 
 const TZ = "Europe/Moscow";
 const WEEKDAY_NAME = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
+const DAY_BUTTON = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+const DEFAULT_DAYS = [1, 3, 5, 0];
+
+function gymDays(user) {
+  const raw = Array.isArray(user?.gymDays) ? user.gymDays.map(Number) : [];
+  const unique = [...new Set(raw.filter((day) => day >= 0 && day <= 6))];
+  if (unique.length !== 4) return DEFAULT_DAYS.slice();
+  return unique.sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
+}
+
+function daySlot(user, weekday) {
+  const index = gymDays(user).indexOf(weekday);
+  return index === -1 ? null : index;
+}
+
+function daysKeyboard(selected) {
+  const mark = (day) => ({ text: selected.includes(day) ? `${DAY_BUTTON[day]} ✓` : DAY_BUTTON[day], callback_data: `day:${day}` });
+  return {
+    inline_keyboard: [
+      [1, 2, 3, 4].map(mark),
+      [5, 6, 0].map(mark),
+      [{ text: selected.length === 4 ? "Сохранить" : `Выбрано ${selected.length} из 4`, callback_data: "days:save" }],
+    ],
+  };
+}
+
+function daysText(user, selected) {
+  const order = [...selected].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
+  const names = user?.female
+    ? ["ноги", "жим", "румынская", "ягодицы"]
+    : ["присед и лёгкая тяга", "тяжёлый жим", "становая и лёгкий присед", "лёгкий жим и руки"];
+  const lines = order.map((day, index) => `${DAY_BUTTON[day]} — ${names[index]}`);
+  return `Отметь 4 дня, когда ходишь в зал.\n\n${lines.join("\n") || "Пока ничего не выбрано."}`;
+}
 const KEYBOARD = {
   keyboard: [
     [{ text: "⚡️ Сегодня" }, { text: "📅 Неделя" }],
@@ -284,6 +318,7 @@ function keyboardFor(chatId) {
       [{ text: "📊 Отчеты" }, { text: "ℹ️ Информация" }],
       [{ text: mode }],
       [{ text: "ПРИКИДОЧНЫЕ ЦИФРЫ" }],
+      [{ text: "НАСТРОЙКА" }],
     ],
     resize_keyboard: true,
   };
@@ -367,23 +402,25 @@ function programWeek(startMonday, dateStr) {
   return week > 7 ? null : week;
 }
 
-function sessionSpec(week, weekday) {
+function sessionSpec(week, slot, weekday) {
+  if (slot == null) return null;
+  const name = DAY_BUTTON[weekday] || "";
   const plan = weekPlan(week);
   if (plan.max) {
-    if (weekday !== 1) return null;
-    return { max: true, title: "🏆 Пн · проходка" };
+    if (slot !== 0) return null;
+    return { max: true, title: `🏆 ${name} · проходка` };
   }
   if (!plan.heavy) {
-    const easy = {
-      1: { title: "🦵 Пн · присед", blocks: [["Присед, лёгкий", "squat", "light"]], pool: "squat", slot: 1, count: 2 },
-      3: { title: "💪 Ср · жим", blocks: [["Жим лёжа, лёгкий", "bench", "light"]], pool: "bench", slot: 2, count: 2 },
-      5: { title: "⛓ Пт · становая", blocks: [["Становая, лёгкая", "deadlift", "light"]], pool: "deadlift", slot: 3, count: 2 },
-    };
-    return easy[weekday] ?? null;
+    const easy = [
+      { title: `🦵 ${name} · присед`, blocks: [["Присед, лёгкий", "squat", "light"]], pool: "squat", slot: 1, count: 2 },
+      { title: `💪 ${name} · жим`, blocks: [["Жим лёжа, лёгкий", "bench", "light"]], pool: "bench", slot: 2, count: 2 },
+      { title: `⛓ ${name} · становая`, blocks: [["Становая, лёгкая", "deadlift", "light"]], pool: "deadlift", slot: 3, count: 2 },
+    ];
+    return easy[slot] ?? null;
   }
-  const days = {
-    1: {
-      title: "🦵 Пн · присед и лёгкая тяга",
+  const days = [
+    {
+      title: `🦵 ${name} · присед и лёгкая тяга`,
       blocks: [
         ["Присед, тяжёлый", "squat", "heavy"],
         ["Становая, лёгкая", "deadlift", "light"],
@@ -391,14 +428,14 @@ function sessionSpec(week, weekday) {
       pool: "squat",
       slot: 1,
     },
-    3: {
-      title: "💪 Ср · жим",
+    {
+      title: `💪 ${name} · жим`,
       blocks: [["Жим лёжа, тяжёлый", "bench", "heavy"]],
       pool: "bench",
       slot: 2,
     },
-    5: {
-      title: "⛓ Пт · становая и лёгкий присед",
+    {
+      title: `⛓ ${name} · становая и лёгкий присед`,
       blocks: [
         ["Становая, тяжёлая", "deadlift", "heavy"],
         ["Присед, лёгкий", "squat", "light"],
@@ -406,14 +443,14 @@ function sessionSpec(week, weekday) {
       pool: "deadlift",
       slot: 3,
     },
-    0: {
-      title: "✋ Вс · руки",
+    {
+      title: `✋ ${name} · руки`,
       blocks: [["Жим лёжа, лёгкий", "bench", "light"]],
       pool: "arms",
       slot: 4,
     },
-  };
-  return days[weekday] ?? null;
+  ];
+  return days[slot] ?? null;
 }
 
 const FEMALE_MAIN = {
@@ -446,17 +483,19 @@ const FEMALE_MAIN = {
   ],
 };
 
-function femaleDay(weekday) {
-  return {
-    1: { title: "Пн · ноги", kind: "squat", slot: 1, count: 4 },
-    3: { title: "Ср · жим", kind: "bench", slot: 2, count: 3, arm: true },
-    5: { title: "Пт · румынская", kind: "rdl", slot: 3, count: 4 },
-    0: { title: "Вс · ягодицы", kind: "pump", slot: 4, count: 4, arm: true },
-  }[weekday] ?? null;
+function femaleDay(slot, weekday) {
+  if (slot == null) return null;
+  const name = DAY_BUTTON[weekday] || "";
+  return [
+    { title: `${name} · ноги`, kind: "squat", slot: 1, count: 4 },
+    { title: `${name} · жим`, kind: "bench", slot: 2, count: 3, arm: true },
+    { title: `${name} · румынская`, kind: "rdl", slot: 3, count: 4 },
+    { title: `${name} · ягодицы`, kind: "pump", slot: 4, count: 4, arm: true },
+  ][slot] ?? null;
 }
 
 function renderFemale(user, week, weekday, compact) {
-  const spec = femaleDay(weekday);
+  const spec = femaleDay(daySlot(user, weekday), weekday);
   if (!spec) return null;
   const lines = [];
   if (!compact) {
@@ -494,7 +533,7 @@ function renderFemale(user, week, weekday, compact) {
 
 function renderSession(user, week, weekday, compact = false) {
   if (user.female) return renderFemale(user, week, weekday, compact);
-  const spec = sessionSpec(week, weekday);
+  const spec = sessionSpec(week, daySlot(user, weekday), weekday);
   if (!spec) return null;
   const lines = [];
   if (!compact) {
@@ -536,7 +575,8 @@ function upcoming(user, dateStr, weekday) {
       if (daysBetween(user.startMonday, date) < 0) continue;
       return null;
     }
-    if (user.female ? femaleDay(nextWeekday) : sessionSpec(week, nextWeekday)) return { date, weekday: nextWeekday, week };
+    const slot = daySlot(user, nextWeekday);
+    if (slot != null && (user.female ? femaleDay(slot, nextWeekday) : sessionSpec(week, slot, nextWeekday))) return { date, weekday: nextWeekday, week };
   }
   return null;
 }
@@ -557,6 +597,7 @@ function blank() {
     reports: [],
     doneNote: false,
     female: false,
+    gymDays: [1, 3, 5, 0],
     freeForever: false,
     paidUntil: 0,
     trialUntil: 0,
@@ -813,6 +854,43 @@ async function sendStarsInvoice(chatId) {
 
 async function onCallback(query) {
   const chatId = query.message?.chat?.id;
+  const data = query.data || "";
+  if (data.startsWith("day:") || data === "days:save") {
+    if (!chatId || query.message?.chat?.type !== "private") return;
+    if (!process.env.DATABASE_URL) {
+      const fresh = load();
+      if (fresh[String(chatId)]) store[String(chatId)] = fresh[String(chatId)];
+    }
+    const user = userOf(chatId);
+    if (!Array.isArray(user.dayPick)) user.dayPick = gymDays(user).slice();
+    if (data.startsWith("day:")) {
+      const day = Number(data.slice(4));
+      if (user.dayPick.includes(day)) user.dayPick = user.dayPick.filter((item) => item !== day);
+      else if (user.dayPick.length >= 4) {
+        await api("answerCallbackQuery", { callback_query_id: query.id, text: "Нужно ровно 4 дня. Сначала сними лишний.", show_alert: true });
+        return;
+      } else user.dayPick.push(day);
+      save(chatId);
+      await api("answerCallbackQuery", { callback_query_id: query.id });
+      await api("editMessageText", {
+        chat_id: chatId,
+        message_id: query.message.message_id,
+        text: daysText(user, user.dayPick),
+        reply_markup: daysKeyboard(user.dayPick),
+      });
+      return;
+    }
+    if (user.dayPick.length !== 4) {
+      await api("answerCallbackQuery", { callback_query_id: query.id, text: "Отметь ровно 4 дня.", show_alert: true });
+      return;
+    }
+    user.gymDays = gymDays({ gymDays: user.dayPick });
+    delete user.dayPick;
+    save(chatId);
+    await api("answerCallbackQuery", { callback_query_id: query.id, text: "Дни сохранил" });
+    await reply(chatId, `Дни зала: ${daysText(user, user.gymDays).split("\n\n")[1]}`);
+    return;
+  }
   try {
     await api("answerCallbackQuery", { callback_query_id: query.id });
   } catch {
@@ -848,8 +926,8 @@ function ensureStart(user) {
   if (user.startMonday) return;
   const now = zonedParts();
   const thisMonday = mondayOf(now.date);
-  const heavyStillAhead = [1, 3, 5].some((weekday) => {
-    const date = addDays(thisMonday, weekday - 1);
+  const heavyStillAhead = gymDays(user).some((weekday) => {
+    const date = addDays(thisMonday, weekday === 0 ? 6 : weekday - 1);
     return date >= now.date;
   });
   user.startMonday = heavyStillAhead ? thisMonday : addDays(thisMonday, 7);
@@ -865,7 +943,8 @@ function enrolledText(user) {
     "Сегодня — этот день. Неделя — только текущая. Отчеты — база в чат. Информация — техника.",
   ];
   const week = programWeek(user.startMonday, now.date);
-  if (next && !(typeof week === "number" && (user.female ? femaleDay(now.weekday) : sessionSpec(week, now.weekday)))) {
+  const slot = daySlot(user, now.weekday);
+  if (next && !(typeof week === "number" && slot != null && (user.female ? femaleDay(slot, now.weekday) : sessionSpec(week, slot, now.weekday)))) {
     lines.push(`Ближайшая — ${WEEKDAY_NAME[next.weekday]}, ${formatDate(next.date)}.`);
   }
   return lines.join("\n");
@@ -883,7 +962,7 @@ function weekChunks(user) {
     ? `Неделя ${week} / 7 · женский режим\nГипертрофия, не пауэрлифтинг. Присед и жим на повторы. Вместо становой — румынская. Дальше ягодицы и ноги, руки коротко.`
     : `📅 Неделя ${week} / 7\nКак читать: 90 кг — 4 подхода по 5 раз. Подход — один заход. 5 раз — подъёмы в заходе. 70% — от твоего максимума.`;
   const blocks = [];
-  for (const weekday of [1, 3, 5, 0]) {
+  for (const weekday of gymDays(user)) {
     const session = renderSession(user, week, weekday, true);
     if (!session) continue;
     const date = addDays(monday, weekday === 0 ? 6 : weekday - 1);
@@ -903,7 +982,7 @@ function weekChunks(user) {
 }
 
 function dayReport(user, week, weekday, dateStr) {
-  const spec = sessionSpec(week, weekday);
+  const spec = sessionSpec(week, daySlot(user, weekday), weekday);
   if (!spec) return null;
   const who = user.name || (user.username ? `@${user.username}` : "Атлет");
   const lines = [who, `Неделя ${week} · ${formatDate(dateStr)} · ${WEEKDAY_NAME[weekday]}`];
@@ -1031,6 +1110,7 @@ async function onText(chatId, text, from) {
     freshUser.paidUntil = Number(user.paidUntil) || 0;
     freshUser.trialUntil = Number(user.trialUntil) || 0;
     freshUser.trialDates = Array.isArray(user.trialDates) ? user.trialDates.slice() : [];
+    freshUser.gymDays = gymDays(user);
     if (from) {
       const name = [from.first_name, from.last_name].filter(Boolean).join(" ").trim();
       if (name) freshUser.name = name;
@@ -1084,7 +1164,7 @@ async function onText(chatId, text, from) {
 
   if (!isAdmin(from)) {
     const state = trialState(user);
-    if ((state === "expired" || state === "used") && /^(сегодня|неделя|отчеты|информация|прикидочные цифры|женский режим)/.test(lower)) {
+    if ((state === "expired" || state === "used") && /^(сегодня|неделя|отчеты|информация|прикидочные цифры|женский режим|настройка)/.test(lower)) {
       await sendPaywall(chatId, "done");
       return;
     }
@@ -1092,6 +1172,17 @@ async function onText(chatId, text, from) {
       await sendPaywall(chatId, "locked");
       return;
     }
+  }
+
+  if (lower === "настройка") {
+    user.dayPick = gymDays(user).slice();
+    save(chatId);
+    await api("sendMessage", {
+      chat_id: chatId,
+      text: daysText(user, user.dayPick),
+      reply_markup: daysKeyboard(user.dayPick),
+    });
+    return;
   }
 
   if (lower === "информация") {
@@ -1307,7 +1398,8 @@ async function remindDue() {
     const reports = Array.isArray(user.reports) ? user.reports : [];
     if (reports.includes(now.date) || user.reported === now.date || user.reminded === now.date) continue;
     const week = programWeek(user.startMonday, now.date);
-    if (!week || !(user.female ? femaleDay(now.weekday) : sessionSpec(week, now.weekday))) continue;
+    const slot = daySlot(user, now.weekday);
+    if (!week || slot == null || !(user.female ? femaleDay(slot, now.weekday) : sessionSpec(week, slot, now.weekday))) continue;
     store[id] = user;
     user.reminded = now.date;
     save(id);
