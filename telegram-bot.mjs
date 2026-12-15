@@ -318,7 +318,7 @@ function keyboardFor(chatId) {
       [{ text: "📊 Отчеты" }, { text: "ℹ️ Информация" }],
       [{ text: mode }],
       [{ text: "ПРИКИДОЧНЫЕ ЦИФРЫ" }],
-      [{ text: "НАСТРОЙКА" }],
+      [{ text: "НАСТРОЙКА" }, { text: "РЕФЕРАЛКА" }],
     ],
     resize_keyboard: true,
   };
@@ -602,6 +602,7 @@ function blank() {
     paidUntil: 0,
     trialUntil: 0,
     trialDates: [],
+    referredBy: "",
   };
 }
 
@@ -785,7 +786,68 @@ async function notifyNewUser(chatId, user) {
   const who = user.name || "без имени";
   const at = user.username ? `@${user.username}` : "без username";
   const status = user.freeForever ? "сейчас в своих, бесплатно" : "в своих нет, дальше только оплата";
-  await notifyAdmin(`Новый в боте.\n${who}\n${at}\nid: ${chatId}\n${status}\n\nУбрать из своих: кик ${chatId}`);
+  const via = user.referredBy
+    ? String(user.referredBy) === "7792236947"
+      ? "От тебя"
+      : `От ${whoLabel(user.referredBy)}`
+    : "Без ссылки";
+  await notifyAdmin(`Новый в боте.\n${who}\n${at}\nid: ${chatId}\n${via}\n${status}\n\nУбрать из своих: кик ${chatId}`);
+}
+
+function whoLabel(id) {
+  const user = store[String(id)];
+  if (!user) return String(id);
+  const at = user.username ? `@${user.username}` : "";
+  return [user.name, at].filter(Boolean).join(" ") || String(id);
+}
+
+function refLink(chatId) {
+  return `https://t.me/BarankaTrenBot?start=r${chatId}`;
+}
+
+function broughtBy(chatId) {
+  return Object.entries(store)
+    .filter(([id, item]) => /^-?\d+$/.test(id) && String(item?.referredBy) === String(chatId))
+    .map(([id]) => id);
+}
+
+function ownRefText(chatId) {
+  const ids = broughtBy(chatId);
+  const lines = [`Твоя ссылка:\n${refLink(chatId)}`, "", `Пришли по ней: ${ids.length}`];
+  for (const id of ids) lines.push(`• ${whoLabel(id)}`);
+  return lines.join("\n");
+}
+
+function applyRef(user, chatId, payload) {
+  const match = String(payload || "").match(/^r(\d{5,})$/i);
+  if (!match) return false;
+  const fromId = match[1];
+  if (fromId === String(chatId) || user.referredBy) return false;
+  user.referredBy = fromId;
+  return true;
+}
+
+function referralReport() {
+  const people = Object.entries(store).filter(([id, user]) => /^-?\d+$/.test(id) && user && typeof user === "object");
+  const groups = new Map();
+  for (const [id, user] of people) {
+    const parent = user.referredBy ? String(user.referredBy) : "";
+    if (!groups.has(parent)) groups.set(parent, []);
+    groups.get(parent).push(id);
+  }
+  const lines = ["Кто от кого", ""];
+  const mine = groups.get("7792236947") || [];
+  lines.push(`От тебя: ${mine.length}`);
+  for (const id of mine) lines.push(`• ${whoLabel(id)}`);
+  for (const [parent, ids] of groups) {
+    if (!parent || parent === "7792236947") continue;
+    lines.push("", `${whoLabel(parent)}: ${ids.length}`);
+    for (const id of ids) lines.push(`• ${whoLabel(id)}`);
+  }
+  const plain = groups.get("") || [];
+  lines.push("", `Без ссылки: ${plain.length}`);
+  for (const id of plain) lines.push(`• ${whoLabel(id)}`);
+  return lines.join("\n");
 }
 
 function resolveUserId(token) {
@@ -809,6 +871,7 @@ async function announceStart(chatId, user) {
     squat: user.oneRm?.squat || 0,
     bench: user.oneRm?.bench || 0,
     deadlift: user.oneRm?.deadlift || 0,
+    referredBy: user.referredBy || "",
   };
   console.log(`STARTER ${JSON.stringify(row)}`);
 }
@@ -1090,7 +1153,7 @@ async function onText(chatId, text, from) {
     if (name) user.name = name;
     if (from.username) user.username = from.username;
   }
-  if (isNew && !isAdmin(from)) {
+  if (isNew && !isAdmin(from) && !/^\/start/i.test(String(text).trim())) {
     save(chatId);
     await notifyNewUser(chatId, user);
   }
@@ -1105,22 +1168,41 @@ async function onText(chatId, text, from) {
     .trim();
 
   if (/^\/start/.test(lower) || lower === "заново") {
+    const payload = raw.match(/^\/start(?:@\w+)?\s+(\S+)/i);
+    const already = user.phase === "ready" || Number(user.oneRm?.squat) >= 20;
+    if (payload && already && lower !== "заново") {
+      if (applyRef(user, chatId, payload[1])) {
+        save(chatId);
+        await notifyNewUser(chatId, user);
+      }
+      await reply(chatId, "Ты уже в боте. Жми «Сегодня».");
+      return;
+    }
     const freshUser = blank();
     freshUser.freeForever = Boolean(user.freeForever);
     freshUser.paidUntil = Number(user.paidUntil) || 0;
     freshUser.trialUntil = Number(user.trialUntil) || 0;
     freshUser.trialDates = Array.isArray(user.trialDates) ? user.trialDates.slice() : [];
     freshUser.gymDays = gymDays(user);
+    freshUser.referredBy = user.referredBy || "";
     if (from) {
       const name = [from.first_name, from.last_name].filter(Boolean).join(" ").trim();
       if (name) freshUser.name = name;
       if (from.username) freshUser.username = from.username;
     }
+    if (payload) applyRef(freshUser, chatId, payload[1]);
     store[String(chatId)] = freshUser;
     save(chatId);
     await announceStart(chatId, freshUser);
+    if (isNew && !isAdmin(from)) await notifyNewUser(chatId, freshUser);
     const open = hasAccess(freshUser) || isAdmin(from);
     await reply(chatId, open ? `Три максимума по очереди. После третьего сразу пришлю неделю.\n\n${ASK.squat}` : `Три максимума по очереди. Программу открою после оплаты.\n\n${ASK.squat}`);
+    return;
+  }
+
+  if (lower === "рефералка" || lower === "ссылка") {
+    await reply(chatId, ownRefText(chatId));
+    if (isAdmin(from)) await reply(chatId, referralReport());
     return;
   }
 
