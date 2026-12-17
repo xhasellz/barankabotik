@@ -130,6 +130,31 @@ const POOLS = {
     ["Выпады назад", "шаг назад, заднее колено к полу. Корпус чуть наклонён", 3, 10],
     ["Обратная гиперэкстензия", "бёдра на подушке, ноги поднимаешь до линии корпуса. Без рывка", 3, 12],
   ],
+  chest: [
+    ["Жим гантелей на наклонной", "скамья 30°, локти под кистью. Вверху не бить гантели", 3, 10],
+    ["Сведение в кроссовере", "свести руки перед собой и задержать. Локти чуть согнуты", 3, 12],
+    ["Жим узким хватом", "хват уже обычного, локти ближе к корпусу. Это трицепс, не новый рекорд", 3, 8],
+    ["Разгибания на блоке", "локти прижаты, разогнуть и задержать. Читинг корпусом не нужен", 3, 12],
+  ],
+  back: [
+    ["Тяга верхнего блока", "тяни к верху груди, лопатки вниз. Не отклоняйся назад всем телом", 4, 10],
+    ["Тяга гантели в наклоне", "опора коленом и рукой, локоть к поясу. Спина не круглится", 3, 10],
+    ["Подтягивания", "подбородок выше перекладины. Не выходит — резинка или гравитрон", 4, 6],
+    ["Тяга горизонтального блока", "ручка к животу, грудь вперёд, лопатки свести в конце", 3, 12],
+  ],
+  legs: [
+    ["Жим ногами", "стопы на ширине приседа, поясницу от спинки не отрывать", 3, 12],
+    ["Разгибания ног", "выпрямить колени и задержать. Это дожиг квадрицепса", 3, 12],
+    ["Сгибания ног", "пятки к ягодицам, без рывка. Задняя поверхность бедра", 3, 12],
+    ["Выпады", "шаг назад, переднее колено по носку. Корпус чуть наклонён", 3, 10],
+  ],
+  shoulders: [
+    ["Жим гантелей сидя", "спина к спинке, не прогибаться в пояснице. Вес, чтобы осталось 2 повтора", 4, 8],
+    ["Махи в стороны", "локти чуть выше кистей, без раскачки. Небольшой вес", 3, 15],
+    ["Махи в наклоне", "корпус почти параллелен полу, руки в стороны. Задняя дельта", 3, 15],
+    ["Подъём на бицепс", "спина к стене, без раскачки. Вверху задержать", 3, 10],
+    ["Французский жим", "лёжа, ко лбу. Локти не разъезжаются", 3, 10],
+  ],
 };
 
 function weekPlan(week) {
@@ -294,9 +319,11 @@ function daysKeyboard(selected) {
 
 function daysText(user, selected) {
   const order = [...selected].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
-  const names = user?.female
-    ? ["ноги", "жим", "румынская", "ягодицы"]
-    : ["присед и лёгкая тяга", "тяжёлый жим", "становая и лёгкий присед", "лёгкий жим и руки"];
+  const names = user?.bb
+    ? ["грудь", "спина", "ноги", "плечи и руки"]
+    : user?.female
+      ? ["ноги", "жим", "румынская", "ягодицы"]
+      : ["присед и лёгкая тяга", "тяжёлый жим", "становая и лёгкий присед", "лёгкий жим и руки"];
   const lines = order.map((day, index) => `${DAY_BUTTON[day]} — ${names[index]}`);
   return `Отметь 4 дня, когда ходишь в зал.\n\n${lines.join("\n") || "Пока ничего не выбрано."}`;
 }
@@ -312,11 +339,13 @@ const KEYBOARD = {
 function keyboardFor(chatId) {
   const user = store[String(chatId)];
   const mode = user?.female ? "ЖЕНСКИЙ РЕЖИМ: ВКЛ" : "ЖЕНСКИЙ РЕЖИМ";
+  const bb = user?.bb ? "БОДИБИЛДИНГ: ВКЛ" : "БОДИБИЛДИНГ";
   return {
     keyboard: [
       [{ text: "⚡️ Сегодня" }, { text: "📅 Неделя" }],
       [{ text: "📊 Отчеты" }, { text: "ℹ️ Информация" }],
       [{ text: mode }],
+      [{ text: bb }],
       [{ text: "ПРИКИДОЧНЫЕ ЦИФРЫ" }],
       [{ text: "НАСТРОЙКА" }, { text: "РЕФЕРАЛКА" }],
     ],
@@ -531,7 +560,112 @@ function renderFemale(user, week, weekday, compact) {
   return lines.join("\n");
 }
 
+const BB_MAIN = {
+  squat: [
+    [60, 10, 4],
+    [62.5, 8, 4],
+    [65, 8, 4],
+    [67.5, 8, 3],
+    [65, 10, 4],
+    [50, 8, 3],
+    [60, 12, 3],
+  ],
+  bench: [
+    [60, 10, 4],
+    [62.5, 10, 4],
+    [65, 8, 4],
+    [67.5, 8, 4],
+    [65, 10, 4],
+    [50, 10, 3],
+    [60, 12, 3],
+  ],
+  rdl: [
+    [50, 10, 3],
+    [52.5, 10, 3],
+    [55, 8, 4],
+    [55, 8, 3],
+    [52.5, 10, 3],
+    [45, 8, 2],
+    [50, 12, 3],
+  ],
+};
+
+function bodyDay(slot, weekday) {
+  if (slot == null) return null;
+  const name = DAY_BUTTON[weekday] || "";
+  return [
+    {
+      title: `${name} · грудь`,
+      pool: "chest",
+      slot: 1,
+      count: 3,
+      moves: [{ kind: "bench", label: "Жим лёжа", cue: "Лопатки вместе, без отбива. Это объём на грудь, не соревновательный жим." }],
+    },
+    {
+      title: `${name} · спина`,
+      pool: "back",
+      slot: 2,
+      count: 3,
+      moves: [{ kind: "rdl", label: "Румынская тяга", note: " от максимума становой, это не сама становая", cue: "Таз назад, гриф по бёдрам. Спина жёсткая, до пола не бросать." }],
+    },
+    {
+      title: `${name} · ноги`,
+      pool: "legs",
+      slot: 3,
+      count: 3,
+      moves: [
+        { kind: "squat", label: "Присед", cue: "Глубина спокойная, без отбива. В запасе 2 повтора." },
+        { kind: "rdl", label: "Румынская тяга", note: " от максимума становой", cue: "Задняя поверхность и ягодицы. Легче, чем присед в этот день." },
+      ],
+    },
+    {
+      title: `${name} · плечи и руки`,
+      pool: "shoulders",
+      slot: 4,
+      count: 4,
+      moves: [],
+    },
+  ][slot] ?? null;
+}
+
+function renderBody(user, week, weekday, compact) {
+  const spec = bodyDay(daySlot(user, weekday), weekday);
+  if (!spec) return null;
+  const lines = [];
+  if (!compact) {
+    lines.push(`Неделя ${week} из 7 · ${WEEKDAY_NAME[weekday]}`, "");
+    lines.push("Бодибилдинг: сначала база на повторы, потом изоляция. В каждом подходе оставь 1–3 повтора. Неделя 6 легче. Неделя 7 без проходки, потом цикл сначала.");
+    lines.push("");
+  }
+  lines.push(spec.title);
+  for (const move of spec.moves) {
+    const [pct, reps, sets] = BB_MAIN[move.kind][week - 1];
+    const lift = move.kind === "rdl" ? "deadlift" : move.kind;
+    lines.push("", move.label);
+    lines.push(warmupLine(user.oneRm[lift], user.step, pct));
+    lines.push(`${fmt(kgOf(user.oneRm[lift], pct, user.step))} кг — ${setsReps(sets, reps)} (${pctText(pct)}%${move.note || ""})`);
+    lines.push(move.cue);
+  }
+  if (!spec.moves.length) {
+    lines.push("", "Базы сегодня нет. Вес в подсобке такой, чтобы последний повтор был тяжёлым, но ещё один чистый раз оставался.");
+  }
+  const count = week === 6 ? Math.max(2, spec.count - 1) : spec.count;
+  lines.push("", "Подсобка");
+  lines.push(...pickAcc(spec.pool, week, spec.slot, count));
+  lines.push("", "Отдых 1,5–2 мин. Последние повторы медленные, без рывка корпусом.");
+  return lines.join("\n");
+}
+
+function hasTraining(user, week, weekday) {
+  const slot = daySlot(user, weekday);
+  if (slot == null || !week) return false;
+  if (user.bb) return true;
+  if (user.female) return Boolean(femaleDay(slot, weekday));
+  return Boolean(sessionSpec(week, slot, weekday));
+}
+
 function renderSession(user, week, weekday, compact = false) {
+  if (user.bb) return renderBody(user, week, weekday, compact);
   if (user.female) return renderFemale(user, week, weekday, compact);
   const spec = sessionSpec(week, daySlot(user, weekday), weekday);
   if (!spec) return null;
@@ -575,8 +709,7 @@ function upcoming(user, dateStr, weekday) {
       if (daysBetween(user.startMonday, date) < 0) continue;
       return null;
     }
-    const slot = daySlot(user, nextWeekday);
-    if (slot != null && (user.female ? femaleDay(slot, nextWeekday) : sessionSpec(week, slot, nextWeekday))) return { date, weekday: nextWeekday, week };
+    if (hasTraining(user, week, nextWeekday)) return { date, weekday: nextWeekday, week };
   }
   return null;
 }
@@ -1025,8 +1158,7 @@ function enrolledText(user) {
     "Сегодня — этот день. Неделя — только текущая. Отчеты — база в чат. Информация — техника.",
   ];
   const week = programWeek(user.startMonday, now.date);
-  const slot = daySlot(user, now.weekday);
-  if (next && !(typeof week === "number" && slot != null && (user.female ? femaleDay(slot, now.weekday) : sessionSpec(week, slot, now.weekday)))) {
+  if (next && !hasTraining(user, week, now.weekday)) {
     lines.push(`Ближайшая — ${WEEKDAY_NAME[next.weekday]}, ${formatDate(next.date)}.`);
   }
   return lines.join("\n");
@@ -1040,7 +1172,9 @@ function weekChunks(user) {
   }
   const week = passed < 0 ? 1 : Math.floor(passed / 7) + 1;
   const monday = addDays(user.startMonday, (week - 1) * 7);
-  const header = user.female
+  const header = user.bb
+    ? `Неделя ${week} / 7 · бодибилдинг\nГипертрофия, не проходка. Грудь, спина, ноги, плечи и руки. В подходе запас 1–3 повтора. Неделя 6 легче, седьмая без максимума.`
+    : user.female
     ? `Неделя ${week} / 7 · женский режим\nГипертрофия, не пауэрлифтинг. Присед и жим на повторы. Вместо становой — румынская. Дальше ягодицы и ноги, руки коротко.`
     : `📅 Неделя ${week} / 7\nКак читать: 90 кг — 4 подхода по 5 раз. Подход — один заход. 5 раз — подъёмы в заходе. 70% — от твоего максимума.`;
   const blocks = [];
@@ -1290,7 +1424,7 @@ async function onText(chatId, text, from) {
 
   if (!isAdmin(from)) {
     const state = trialState(user);
-    if ((state === "expired" || state === "used") && /^(сегодня|неделя|отчеты|информация|прикидочные цифры|женский режим|настройка)/.test(lower)) {
+    if ((state === "expired" || state === "used") && /^(сегодня|неделя|отчеты|информация|прикидочные цифры|женский режим|бодибилдинг|настройка)/.test(lower)) {
       await sendPaywall(chatId, "done");
       return;
     }
@@ -1318,6 +1452,7 @@ async function onText(chatId, text, from) {
 
   if (/^женский режим/.test(lower)) {
     user.female = !user.female;
+    if (user.female) user.bb = false;
     user.pending = user.pending === "report" ? "" : user.pending;
     save(chatId);
     await reply(
@@ -1325,6 +1460,20 @@ async function onText(chatId, text, from) {
       user.female
         ? "Женский режим включён. Это гипертрофия, не пауэрлифтинг: присед и жим на повторы, вместо становой румынская, дальше ягодицы и ноги. Руки коротко. Ещё раз на кнопку — выключится."
         : "Женский режим выключен. Снова обычная программа.",
+    );
+    return;
+  }
+
+  if (/^бодибилдинг/.test(lower)) {
+    user.bb = !user.bb;
+    if (user.bb) user.female = false;
+    user.pending = user.pending === "report" ? "" : user.pending;
+    save(chatId);
+    await reply(
+      chatId,
+      user.bb
+        ? "Бодибилдинг включён. Четыре дня: грудь, спина, ноги, плечи и руки. База остаётся, но на повторы и с запасом 1–3 раза, без проходки. Неделя 6 легче. Ещё раз на кнопку — выключится."
+        : "Бодибилдинг выключен. Снова программа на присед, жим и становую.",
     );
     return;
   }
@@ -1525,8 +1674,7 @@ async function remindDue() {
     const reports = Array.isArray(user.reports) ? user.reports : [];
     if (reports.includes(now.date) || user.reported === now.date || user.reminded === now.date) continue;
     const week = programWeek(user.startMonday, now.date);
-    const slot = daySlot(user, now.weekday);
-    if (!week || slot == null || !(user.female ? femaleDay(slot, now.weekday) : sessionSpec(week, slot, now.weekday))) continue;
+    if (!hasTraining(user, week, now.weekday)) continue;
     store[id] = user;
     user.reminded = now.date;
     save(id);
