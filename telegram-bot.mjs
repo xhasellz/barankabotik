@@ -748,6 +748,25 @@ function trialState(user) {
   return "active";
 }
 
+function freeNames() {
+  if (!Array.isArray(store.__freeNames)) store.__freeNames = [];
+  return store.__freeNames;
+}
+
+function markFree(user) {
+  const name = String(user?.username || "").replace(/^@/, "").toLowerCase();
+  if (name && freeNames().includes(name)) user.freeForever = true;
+}
+
+function rememberFree(name) {
+  const clean = String(name || "").replace(/^@/, "").toLowerCase();
+  if (!/^[a-z0-9_]{4,}$/.test(clean)) return;
+  const list = freeNames();
+  if (!list.includes(clean)) list.push(clean);
+  store.__freeNames = list;
+  save("__freeNames");
+}
+
 function isAdmin(from) {
   if (!from) return false;
   if (from.id === 7792236947) return true;
@@ -1153,6 +1172,7 @@ async function onText(chatId, text, from) {
     if (name) user.name = name;
     if (from.username) user.username = from.username;
   }
+  markFree(user);
   if (isNew && !isAdmin(from) && !/^\/start/i.test(String(text).trim())) {
     save(chatId);
     await notifyNewUser(chatId, user);
@@ -1190,6 +1210,7 @@ async function onText(chatId, text, from) {
       if (name) freshUser.name = name;
       if (from.username) freshUser.username = from.username;
     }
+    markFree(freshUser);
     if (payload) applyRef(freshUser, chatId, payload[1]);
     store[String(chatId)] = freshUser;
     save(chatId);
@@ -1221,6 +1242,24 @@ async function onText(chatId, text, from) {
     return;
   }
 
+  const own = lower.match(/^свой\s+(@?[a-z0-9_]{4,})$/);
+  if (own && isAdmin(from)) {
+    const name = own[1].replace(/^@/, "").toLowerCase();
+    rememberFree(name);
+    const id = resolveUserId(name);
+    if (id) {
+      store[id].freeForever = true;
+      save(id);
+      try {
+        await reply(id, "Ты в своих. Бот для тебя бесплатный. Жми «Сегодня».");
+      } catch {
+        /* has not opened the bot */
+      }
+    }
+    await reply(chatId, id ? `В своих: @${name}` : `Запомнил @${name}. Как зайдёт в бота — будет бесплатно.`);
+    return;
+  }
+
   const kick = lower.match(/^кик\s+(@?[a-z0-9_]{4,}|\d+)$/);
   if (kick && isAdmin(from)) {
     const id = resolveUserId(kick[1]);
@@ -1230,6 +1269,11 @@ async function onText(chatId, text, from) {
     }
     const target = store[id];
     target.freeForever = false;
+    const uname = String(target.username || "").toLowerCase();
+    if (uname && Array.isArray(store.__freeNames)) {
+      store.__freeNames = store.__freeNames.filter((name) => name !== uname);
+      save("__freeNames");
+    }
     target.paidUntil = 0;
     target.trialUntil = 1;
     target.trialDates = ["used", "used"];
@@ -1443,6 +1487,7 @@ async function onClip(message) {
     if (name) user.name = name;
     if (from.username) user.username = from.username;
   }
+  markFree(user);
   if (isNew && !isAdmin(from)) {
     save(chatId);
     await notifyNewUser(chatId, user);
@@ -1546,6 +1591,14 @@ async function main() {
   }
   const me = await api("getMe", {});
   const kept = grandfatherExisting();
+  rememberFree("ssshyr");
+  for (const [id, user] of Object.entries(store)) {
+    if (!/^-?\d+$/.test(id) || !user?.username) continue;
+    const before = Boolean(user.freeForever);
+    markFree(user);
+    if (user.freeForever && !before) save(id);
+  }
+  if (process.env.DATABASE_URL) await flushDb();
   if (kept.length) {
     await notifyAdmin(`Бесплатными оставил тех, кто уже был в боте.\nКик из своих: кик id\n\n${kept.join("\n")}`);
   }
