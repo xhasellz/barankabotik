@@ -294,16 +294,46 @@ const WEEKDAY_NAME = ["воскресенье", "понедельник", "вт�
 const DAY_BUTTON = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
 const DEFAULT_DAYS = [1, 3, 5, 0];
 
-function gymDays(user) {
+function isHasell(user) {
+  return String(user?.username || "").toLowerCase() === "hasellz";
+}
+
+function useFive(user, week) {
+  return week === 2 && isHasell(user) && !user?.bb && !user?.female;
+}
+
+function gymDays(user, week) {
+  if (useFive(user, week)) return [1, 2, 3, 5, 6];
   const raw = Array.isArray(user?.gymDays) ? user.gymDays.map(Number) : [];
   const unique = [...new Set(raw.filter((day) => day >= 0 && day <= 6))];
   if (unique.length !== 4) return DEFAULT_DAYS.slice();
   return unique.sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
 }
 
-function daySlot(user, weekday) {
-  const index = gymDays(user).indexOf(weekday);
+function daySlot(user, weekday, week) {
+  const index = gymDays(user, week).indexOf(weekday);
   return index === -1 ? null : index;
+}
+
+function fiveDaySpec(slot, weekday) {
+  if (slot == null) return null;
+  const name = DAY_BUTTON[weekday] || "";
+  return [
+    { title: `🦵 ${name} · присед`, blocks: [["Присед, тяжёлый", "squat", "heavy"]], pool: "squat", slot: 1 },
+    { title: `💪 ${name} · жим`, blocks: [["Жим лёжа, тяжёлый", "bench", "heavy"]], pool: "bench", slot: 2 },
+    { title: `⛓ ${name} · лёгкая тяга`, blocks: [["Становая, лёгкая", "deadlift", "light"]], pool: "deadlift", slot: 3, count: 2 },
+    { title: `⛓ ${name} · становая`, blocks: [["Становая, тяжёлая", "deadlift", "heavy"]], pool: "deadlift", slot: 4, count: 2 },
+    {
+      title: `✋ ${name} · лёгкий присед и жим`,
+      blocks: [
+        ["Присед, лёгкий", "squat", "light"],
+        ["Жим лёжа, лёгкий", "bench", "light"],
+      ],
+      pool: "arms",
+      slot: 5,
+      count: 2,
+    },
+  ][slot] ?? null;
 }
 
 function daysKeyboard(selected) {
@@ -657,8 +687,9 @@ function renderBody(user, week, weekday, compact) {
 }
 
 function hasTraining(user, week, weekday) {
-  const slot = daySlot(user, weekday);
+  const slot = daySlot(user, weekday, week);
   if (slot == null || !week) return false;
+  if (useFive(user, week)) return Boolean(fiveDaySpec(slot, weekday));
   if (user.bb) return true;
   if (user.female) return Boolean(femaleDay(slot, weekday));
   return Boolean(sessionSpec(week, slot, weekday));
@@ -667,12 +698,13 @@ function hasTraining(user, week, weekday) {
 function renderSession(user, week, weekday, compact = false) {
   if (user.bb) return renderBody(user, week, weekday, compact);
   if (user.female) return renderFemale(user, week, weekday, compact);
-  const spec = sessionSpec(week, daySlot(user, weekday), weekday);
+  const spec = useFive(user, week) ? fiveDaySpec(daySlot(user, weekday, week), weekday) : sessionSpec(week, daySlot(user, weekday), weekday);
   if (!spec) return null;
   const lines = [];
   if (!compact) {
     lines.push(`📅 Неделя ${week} из 7 · ${WEEKDAY_NAME[weekday]}`, "");
     lines.push("Как читать: 90 кг — 4 подхода по 5 раз. Подход — один заход к штанге. 5 раз — сколько подъёмов в этом заходе. 70% — доля от твоего максимума.");
+    if (useFive(user, week)) lines.push("Эта неделя пятидневная: те же проценты, но присед, жим и тяга разнесены по разным дням.");
     lines.push("");
   }
   lines.push(spec.title);
@@ -1172,13 +1204,15 @@ function weekChunks(user) {
   }
   const week = passed < 0 ? 1 : Math.floor(passed / 7) + 1;
   const monday = addDays(user.startMonday, (week - 1) * 7);
-  const header = user.bb
+  const header = useFive(user, week)
+    ? `📅 Неделя ${week} / 7 · 5 дней\nКак читать: 90 кг — 4 подхода по 5 раз. Объём базы тот же, просто разнесён: пн присед, вт жим, ср лёгкая тяга, пт становая, сб лёгкий присед и жим.`
+    : user.bb
     ? `Неделя ${week} / 7 · бодибилдинг\nГипертрофия, не проходка. Грудь, спина, ноги, плечи и руки. В подходе запас 1–3 повтора. Неделя 6 легче, седьмая без максимума.`
     : user.female
     ? `Неделя ${week} / 7 · женский режим\nГипертрофия, не пауэрлифтинг. Присед и жим на повторы. Вместо становой — румынская. Дальше ягодицы и ноги, руки коротко.`
     : `📅 Неделя ${week} / 7\nКак читать: 90 кг — 4 подхода по 5 раз. Подход — один заход. 5 раз — подъёмы в заходе. 70% — от твоего максимума.`;
   const blocks = [];
-  for (const weekday of gymDays(user)) {
+  for (const weekday of gymDays(user, week)) {
     const session = renderSession(user, week, weekday, true);
     if (!session) continue;
     const date = addDays(monday, weekday === 0 ? 6 : weekday - 1);
@@ -1198,7 +1232,7 @@ function weekChunks(user) {
 }
 
 function dayReport(user, week, weekday, dateStr) {
-  const spec = sessionSpec(week, daySlot(user, weekday), weekday);
+  const spec = useFive(user, week) ? fiveDaySpec(daySlot(user, weekday, week), weekday) : sessionSpec(week, daySlot(user, weekday), weekday);
   if (!spec) return null;
   const who = user.name || (user.username ? `@${user.username}` : "Атлет");
   const lines = [who, `Неделя ${week} · ${formatDate(dateStr)} · ${WEEKDAY_NAME[weekday]}`];
