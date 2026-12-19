@@ -1774,6 +1774,7 @@ async function main() {
   const me = await api("getMe", {});
   const kept = grandfatherExisting();
   rememberFree("ssshyr");
+  rememberFree("swartiz");
   for (const [id, user] of Object.entries(store)) {
     if (!/^-?\d+$/.test(id) || !user?.username) continue;
     const before = Boolean(user.freeForever);
