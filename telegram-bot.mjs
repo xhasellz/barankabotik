@@ -893,6 +893,7 @@ async function reply(chatId, text) {
 
 const MONTH_MS = 30 * 24 * 60 * 60 * 1000;
 const BILLING_FLAG = `${HOME}/cikl-bot-billing.json`;
+const WEEK_ALIGN_FLAG = `${HOME}/cikl-bot-week2.json`;
 
 function hasAccess(user) {
   return Boolean(user?.freeForever) || (typeof user?.paidUntil === "number" && user.paidUntil > Date.now());
@@ -1565,6 +1566,8 @@ async function onText(chatId, text, from) {
     ensureStart(user);
     save(chatId);
     for (const chunk of weekChunks(user)) await reply(chatId, chunk);
+    user.pushedWeek = programWeek(user.startMonday, zonedParts().date);
+    save(chatId);
     return;
   }
 
@@ -1619,6 +1622,8 @@ async function onText(chatId, text, from) {
       await reply(chatId, `${LIFT_NAME[slot]} ${fmt(value)}.\n\n${enrolledText(user)}`);
       await announceStart(chatId, user);
       for (const chunk of weekChunks(user)) await reply(chatId, chunk);
+      user.pushedWeek = programWeek(user.startMonday, zonedParts().date);
+      save(chatId);
       return;
     }
     save(chatId);
@@ -1697,6 +1702,33 @@ async function onClip(message) {
     console.error("clip", error instanceof Error ? error.message : "error");
     await reply(chatId, "Видео не ушло. Бот должен быть в чате отчётов и иметь право писать.");
   }
+}
+
+async function pushCurrentWeek() {
+  const now = zonedParts();
+  const align = !existsSync(WEEK_ALIGN_FLAG);
+  const anchor = addDays(mondayOf(now.date), -7);
+  for (const [id, user] of Object.entries(store)) {
+    if (!/^\d+$/.test(id) || !user || typeof user !== "object" || Array.isArray(user)) continue;
+    if (!ready(user)) continue;
+    if (align) {
+      const current = user.startMonday ? programWeek(user.startMonday, now.date) : null;
+      if (current == null || current < 2) user.startMonday = anchor;
+      save(id);
+    }
+    const week = programWeek(user.startMonday, now.date);
+    if (!week || user.pushedWeek === week) continue;
+    try {
+      for (const chunk of weekChunks(user)) await reply(id, chunk);
+      user.pushedWeek = week;
+      save(id);
+      console.log("pushed", week, id, user.username || "");
+    } catch (error) {
+      console.error("push", id, error instanceof Error ? error.message : "error");
+    }
+  }
+  if (align) writeFileSync(WEEK_ALIGN_FLAG, JSON.stringify({ at: new Date().toISOString(), anchor }));
+  if (process.env.DATABASE_URL) await flushDb();
 }
 
 async function remindDue() {
@@ -1793,8 +1825,10 @@ async function main() {
     await notifyAdmin(`Бесплатными оставил тех, кто уже был в боте.\nКик из своих: кик id\n\n${kept.join("\n")}`);
   }
   console.log(`polling @${me.username}`);
+  await pushCurrentWeek();
   setInterval(() => {
     remindDue().catch((error) => console.error("remind", error instanceof Error ? error.message : "error"));
+    pushCurrentWeek().catch((error) => console.error("push", error instanceof Error ? error.message : "error"));
   }, 30000);
   let offset = 0;
   for (;;) {
