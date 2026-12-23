@@ -858,7 +858,8 @@ function parseNamed(text, user) {
 }
 
 function ready(user) {
-  return user.oneRm.squat >= 20 && user.oneRm.bench >= 20 && user.oneRm.deadlift >= 20;
+  const rm = user?.oneRm;
+  return Boolean(rm) && rm.squat >= 20 && rm.bench >= 20 && rm.deadlift >= 20;
 }
 
 function missingPhase(user) {
@@ -1704,7 +1705,8 @@ async function remindDue() {
   if (process.env.DATABASE_URL) await reloadDb();
   const disk = process.env.DATABASE_URL ? store : load();
   for (const [id, user] of Object.entries(disk)) {
-    if (Number(id) < 0 || !ready(user) || !user.startMonday || !hasAccess(user)) continue;
+    if (!/^\d+$/.test(id) || !user || typeof user !== "object" || Array.isArray(user)) continue;
+    if (!ready(user) || !user.startMonday || !hasAccess(user)) continue;
     const reports = Array.isArray(user.reports) ? user.reports : [];
     if (reports.includes(now.date) || user.reported === now.date || user.reminded === now.date) continue;
     const week = programWeek(user.startMonday, now.date);
@@ -1782,6 +1784,11 @@ async function main() {
     if (user.freeForever && !before) save(id);
   }
   if (process.env.DATABASE_URL) await flushDb();
+  const roster = Object.entries(store)
+    .filter(([id, user]) => /^\d+$/.test(id) && user && typeof user === "object" && !Array.isArray(user))
+    .map(([id, user]) => `${id}@${user.username || "-"}`)
+    .join(" ");
+  console.log("roster", roster || "empty");
   if (kept.length) {
     await notifyAdmin(`Бесплатными оставил тех, кто уже был в боте.\nКик из своих: кик id\n\n${kept.join("\n")}`);
   }
